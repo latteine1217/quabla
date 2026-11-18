@@ -538,6 +538,11 @@ The containers are:
 - classes registered with `quabla.tree.register_dataclass` or
   `quabla.tree.register`.
 
+Input names shown by lowering use parameter and key paths. Distinct leaves
+whose paths collide, including paths containing `/` or generated suffixes
+containing `#`, receive unique names without changing pytree ordering or
+structure. Names without collisions stay unchanged.
+
 Dataclasses are not containers until registered, as in JAX:
 
 ```python

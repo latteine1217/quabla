@@ -16,7 +16,7 @@ from ._array import zeros as _zeros
 from ._errors import UnsupportedOperationError as _UnsupportedOperationError
 from ._quabla import Tensor as _Tensor
 from ._quabla import float64 as _float64
-from ._transforms import _leaf_names, _trace
+from ._staging import _TraceArguments
 from ._transforms import jit as _jit
 from ._transforms import value_and_grad as _value_and_grad
 from ._lbfgs import LBFGS
@@ -421,40 +421,16 @@ class Trainer:
         require_device(device, "Trainer")
         arguments = (params, *self._data)
         leaves, definition = _tree.flatten(arguments)
-        names = _leaf_names(loss, definition._node)
-        # Escape path collisions, including user keys already containing '#'.
-        occupied = set()
-        for i, name in enumerate(names):
-            while name in occupied:
-                name += "#"
-            names[i] = name
-            occupied.add(name)
-        staged = _trace(loss, definition._node, leaves, names)
-        if len(staged.outputs) != 1:
-            raise ValueError("Trainer loss must return one scalar Tensor")
-        output = staged.outputs[0]
-        if not isinstance(output, _quabla.TraceTensor):
-            # A loss that does not depend on the parameters has zero gradients,
-            # as on the CPU; the device plan needs it as a graph node. A Python
-            # number is a weak scalar and takes the parameters' dtype.
-            if isinstance(output, bool) or not isinstance(output, (_Tensor, float, int)):
-                raise ValueError("Trainer loss must return one scalar Tensor")
-            if not isinstance(output, _Tensor):
-                output = _asarray(output, dtype=leaves[0].dtype)
-            output = staged.graph._constant(output)
-        if _math.prod(output.shape) != 1:
-            raise ValueError("Trainer loss must be scalar")
-        self._parameter_names = names[: len(parameters)]
-        self._batch_names = []
-        offset = len(parameters)
-        retained = []
-        for i, argument in enumerate(self._data):
-            count = len(_tree.flatten(argument)[0])
-            argument_names = names[offset : offset + count]
-            if i not in self._batch_argnums:
-                retained.extend(argument_names)
-            self._batch_names.append(argument_names)
-            offset += count
+        layout = _TraceArguments(loss, definition._node, leaves)
+        output = layout.trace(loss).scalar_loss("Trainer loss", leaves[0].dtype)
+        self._parameter_names = layout.names_for(0)
+        self._batch_names = [layout.names_for(i + 1) for i in range(len(self._data))]
+        retained = [
+            name
+            for i, names in enumerate(self._batch_names)
+            if i not in self._batch_argnums
+            for name in names
+        ]
         factory = getattr(_quabla, f"_{target}_trainer_optimizer")
         if isinstance(optimizer, SGD):
             # The native SGD rule ignores the Adam hyperparameters.
@@ -478,7 +454,7 @@ class Trainer:
         self._executor = factory(
             output,
             self._parameter_names,
-            dict(zip(names, leaves)),
+            layout.input_values(),
             retained,
             learning_rate=_rate_at(optimizer.learning_rate, 0),
             clip_norm=optimizer.clip_norm,

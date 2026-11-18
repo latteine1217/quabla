@@ -1,5 +1,7 @@
 """S8 wrapper contracts; NCCL parity is opt-in on a two-GPU host."""
 
+import sys
+
 import quabla as qb
 from quabla import distributed
 
@@ -233,6 +235,41 @@ def test_adapter_structure_signatures_and_cache_bound():
         _, (bias_grad, weight_grads) = multi([params["w"]], params["b"], batch)
         close(bias_grad, expected_grads["b"])
         close(weight_grads[0], expected_grads["w"])
+    finally:
+        qb._quabla.tensor_value_and_grad_data_parallel_cuda_fn = original
+
+
+def test_distributed_staging_disambiguates_paths_and_reuses_dynamic_inputs():
+    original = qb._quabla.tensor_value_and_grad_data_parallel_cuda_fn
+    builds = []
+
+    def constructor(fun, specs, parameters, mapped, devices, reduction):
+        names = [name for name, _, _ in specs]
+        assert len(names) == len(set(names))
+        builds.append(names)
+        evaluate = qb.value_and_grad(fun, argnums=tuple(names.index(name) for name in parameters))
+
+        def execute(inputs):
+            value, gradients = evaluate(*[inputs[name] for name in names])
+            return value, dict(zip(parameters, gradients))
+
+        return execute
+
+    def objective(p, batch):
+        return (p["a"]["b"] + p["a/b"] + p["a/b#1"]) * batch.sum()
+
+    params = {"a": {"b": qb.array(1.0)}, "a/b": qb.array(2.0), "a/b#1": qb.array(4.0)}
+    qb._quabla.tensor_value_and_grad_data_parallel_cuda_fn = constructor
+    try:
+        evaluate = transform(objective)
+        for factor in (1.0, 2.0):
+            batch = qb.array([1.0, 2.0])
+            references = sys.getrefcount(batch)
+            value, gradients = evaluate(qb.tree.map(lambda p: p * factor, params), batch)
+            assert value.item() == 21.0 * factor
+            assert [leaf.item() for leaf in qb.tree.flatten(gradients)[0]] == [3.0] * 3
+            assert sys.getrefcount(batch) == references
+        assert len(builds) == 1
     finally:
         qb._quabla.tensor_value_and_grad_data_parallel_cuda_fn = original
 

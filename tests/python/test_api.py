@@ -1921,6 +1921,27 @@ def test_jit_device_selection_checks_the_build():
     assert_raises(ValueError, qb.jit, masked_loss, max_traces=0, match="positive int")
 
 
+def test_staging_disambiguates_pytree_paths_without_changing_ordinary_names():
+    def objective(p):
+        return p["a"]["b"] + p["a/b"] + p["a/b#1"] + p["a/b#1#"]
+
+    params = {
+        "a": {"b": qb.array(1.0)},
+        "a/b": qb.array(2.0),
+        "a/b#1": qb.array(4.0),
+        "a/b#1#": qb.array(8.0),
+        "unused": None,
+    }
+    value, gradients = qb.jit(qb.value_and_grad(objective))(params)
+    assert_close(value, 15.0, 0)
+    for leaf in qb.tree.flatten(gradients)[0]:
+        assert_close(leaf, 1.0, 0)
+    batch = qb.tree.map(lambda value: qb.stack([value, value * 2], 0), params)
+    assert_close(qb.jit(qb.vmap(objective))(batch), [15.0, 30.0], 0)
+    ordinary = qb.jit(lambda p: p["plain"]).lower({"plain": qb.array(1.0)}).as_text()
+    assert "p/plain" in ordinary
+
+
 def test_trace_cache_keys_and_lru_eviction():
     import warnings
 

@@ -119,6 +119,29 @@ def scaled_pair_bwd(residuals, cotangent):
 scaled_pair.defvjp(scaled_pair_fwd, scaled_pair_bwd)
 
 
+def test_custom_rules_and_checkpoint_share_collision_safe_argument_names():
+    def objective(p):
+        return p["a"]["b"] + p["a/b"] + p["a/b#1"]
+
+    params = {"a": {"b": qb.array(1.0)}, "a/b": qb.array(2.0), "a/b#1": qb.array(4.0)}
+    reverse = qb.custom_vjp(objective)
+    reverse.defvjp(
+        lambda p: (objective(p), p),
+        lambda residual, g: (qb.tree.map(lambda _: g, residual),),
+    )
+    forward = qb.custom_jvp(objective)
+
+    @forward.defjvp
+    def tangent(primals, tangents):
+        return objective(primals[0]), objective(tangents[0])
+
+    for function in (reverse, forward, qb.checkpoint(objective)):
+        value, gradients = qb.jit(qb.value_and_grad(function))(params)
+        assert_close(value, 7.0)
+        for leaf in qb.tree.flatten(gradients)[0]:
+            assert_close(leaf, 1.0)
+
+
 def test_custom_vjp_takes_and_returns_pytrees():
     params = {"a": qb.array([1.0, 2.0]), "b": qb.array([3.0, -1.0])}
     scale = qb.array(0.5)

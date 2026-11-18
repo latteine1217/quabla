@@ -313,6 +313,73 @@ def test_trainer_precision_is_validated_like_jit():
     assert default.params["bias"].tolist() == explicit.params["bias"].tolist()
 
 
+def test_native_training_program_validation_precedes_backend_lowering():
+    graph = qb._quabla.TensorTraceGraph()
+    p = graph.input("p", [], qb.float32)
+    graph.input("mask", [], qb.bool_)
+    loss = p * p
+    vector_loss = loss.reshape([1])
+    options = dict(
+        optimizer="adam", learning_rate=0.01, beta1=0.9, beta2=0.999,
+        epsilon=1e-8, weight_decay=0.0, clip_norm=None,
+    )
+    for target in ("cuda", "mlx"):
+        factory = getattr(qb._quabla, f"_{target}_trainer_optimizer")
+        extra = dict(precision=None, device_ordinal=0) if target == "cuda" else {}
+        for output, names, fragment in (
+            (loss, [], "at least one parameter name"),
+            (vector_loss, [], "at least one parameter name"),
+            (vector_loss, ["p"], "scalar output"),
+            (loss, ["p", "p"], "duplicate parameter name"),
+            (loss, ["missing"], "not declared in the loss trace"),
+            (loss, ["mask"], "bool"),
+        ):
+            error = raises(ValueError, factory, output, names, {}, [],
+                           **options, **extra, match=fragment)
+            assert not isinstance(error, qb.UnsupportedOperationError)
+            if not names or output is vector_loss:
+                assert str(error).startswith(target.upper() + " value-and-grad")
+        seed = "__quabla_loss_cotangent" if target == "cuda" else "__quabla_mlx_loss_cotangent"
+        conflicting = qb._quabla.TensorTraceGraph()
+        parameter = conflicting.input("p", [], qb.float32)
+        conflicting.input(seed, [], qb.float32)
+        error = raises(
+            ValueError, factory, parameter * parameter, ["p"], {}, [],
+            **options, **extra, match="cotangent input name",
+        )
+        assert seed in str(error)
+
+
+def test_device_trainer_preserves_collision_names_and_constant_loss_dtype():
+    captured = {}
+
+    def factory(output, names, inputs, retained, **options):
+        captured.update(output=output, names=names, inputs=inputs, retained=retained)
+        return object()
+
+    def objective(params, batch):
+        return (params["a"]["b"] + params["a/b"] + params["a/b#1"]) * batch.sum()
+
+    params = {
+        "a": {"b": qb.array(1.0, dtype=qb.float32)},
+        "a/b": qb.array(2.0, dtype=qb.float32),
+        "a/b#1": qb.array(4.0, dtype=qb.float32),
+    }
+    with (
+        patch("quabla._devices.require_device", return_value=("mlx", 0)),
+        patch.object(qb._quabla, "_mlx_trainer_optimizer", factory),
+    ):
+        for loss in (objective, lambda params, batch: 0.5):
+            Trainer(
+                loss, params, Adam(), qb.array([1.0, 2.0], dtype=qb.float32),
+                device="mlx", batch_argnums=0,
+            )
+            assert captured["names"] == ["params/a/b", "params/a/b#1", "params/a/b#1#"]
+            assert list(captured["inputs"]) == [*captured["names"], "batch"]
+            assert captured["retained"] == []
+            assert captured["output"].dtype == qb.float32
+
+
 def test_device_factory_retains_only_fixed_data_and_reuses_native_step():
     from quabla.optim import AdamW
 

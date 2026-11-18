@@ -31,15 +31,16 @@ from typing import Any
 
 from ._array import zeros
 from ._quabla import Tensor, TensorTraceGraph, TraceTensor, bool_
-from ._transforms import (
+from ._staging import (
     _Aval,
     _Static,
+    _TraceArguments,
     _is_traced,
-    _normalize_argnums,
     _trace,
     _traced_signature,
 )
-from .tree import _LEAF, _describe, _flatten, _leaf_count, _leaf_paths, _unflatten
+from ._transforms import _normalize_argnums
+from .tree import _LEAF, _describe, _flatten, _leaf_count
 
 __all__ = ["checkpoint", "custom_jvp", "custom_vjp", "remat"]
 
@@ -79,9 +80,8 @@ class _Call:
         self.in_node, self.leaves, _, self.bindings = _traced_signature(
             diff_args, (), frozenset()
         )
-        self.names = []
-        for index, node in enumerate(self.in_node[1]):
-            self.names.extend(_leaf_paths(node, f"arg{index}"))
+        self._arguments = _TraceArguments(None, self.in_node, self.leaves)
+        self.names = self._arguments.names
         self.nondiff_values = [value for _, value in self.nondiff]
 
     def full_args(self, diff_args):
@@ -93,11 +93,8 @@ class _Call:
     def trace(self, function):
         """Traces `function` called with every argument, the differentiable
         ones as inputs named `self.names`."""
-        return _trace(
+        return self._arguments.trace(
             lambda *diff_args: function(*self.full_args(diff_args)),
-            self.in_node,
-            self.leaves,
-            self.names,
         )
 
 
@@ -219,18 +216,8 @@ def _staged_call(fun, nondiff_argnums, args, what, build_rule):
     call = _Call(nondiff_argnums, args)
     staged = call.trace(fun)
     wrapped = _wrapped_positions(staged, what)
-    outputs = list(staged.outputs)
-    if wrapped:
-        rule = build_rule(call, staged, wrapped)
-        spliced = staged.graph._custom_call(
-            rule,
-            staged.input_names,
-            call.bindings + list(staged.captures),
-            [outputs[position] for position in wrapped],
-        )
-        for position, output in zip(wrapped, spliced):
-            outputs[position] = output
-    return _unflatten(staged.out_node, iter(outputs))
+    rule = build_rule(call, staged, wrapped) if wrapped else None
+    return staged.custom_call(rule, call.bindings, wrapped)
 
 
 def _has_tracer(args):
