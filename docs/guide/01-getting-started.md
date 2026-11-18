@@ -34,8 +34,8 @@ library path (see [Devices](10-devices.md#103-cuda-runtime-requirements)).
 ### From source
 
 A source build is needed for development and for some feature combinations
-(for example CUDA with NCCL on your own machine). You need a stable Rust
-toolchain, Python 3.10+, and maturin 1.9.3 or later:
+(for example CUDA with NCCL on your own machine). You need Rust 1.88 or newer,
+Python 3.10+, and maturin 1.9.3 or later:
 
 ```sh
 git clone https://github.com/latteine1217/quabla.git
@@ -44,6 +44,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install "maturin>=1.9.3,<2"
 
+# Pick one build:
 maturin develop --release                        # CPU only
 maturin develop --release --features mlx         # macOS, Apple silicon
 maturin develop --release --features cuda        # Linux, CUDA
@@ -64,10 +65,12 @@ print(qb.devices())                    # targets compiled into this build
 print(qb.Compiler().capabilities())    # the same, as a dict
 ```
 
+For example, a CPU-only v1.0.2 installation prints:
+
 ```text
-0.5.0
-['cpu', 'mlx']
-{'cpu': True, 'cuda': False, 'mlx': True}
+1.0.2
+['cpu']
+{'cpu': True, 'cuda': False, 'mlx': False}
 ```
 
 `devices()` reports which backends the extension was *built* with. It does
