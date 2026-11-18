@@ -14,7 +14,8 @@ the compiler core lives in one large file,
 
 ```text
  Python                      python/quabla/*.py
-   qb.grad / vmap / jit      _transforms.py: trace cache, pytrees, staging
+   qb.grad / vmap / jit      _transforms.py: transform algorithms and caches
+   argument/result staging  _staging.py: names, bindings, captures
    qb.cond / fori_loop ...   _control.py: region builders
    qb.optim, linalg, ode     pure-Python libraries over the primitives
         |
@@ -336,18 +337,20 @@ loaded dynamically):
 
 ## 13.8 The Python Layer
 
-`python/quabla/_transforms.py` implements the core API's transforms. Each
-transform (`_ValueAndGrad`, `_Jvp`, `_Vjp`, `_Vmap`, `_Jacobian`, `_Jit`) is a
-`_Transform` subclass.
+`python/quabla/_transforms.py` implements the transform algorithms and their
+caches. Each transform (`_ValueAndGrad`, `_Jvp`, `_Vjp`, `_Vmap`, `_Jacobian`,
+`_Jit`) is a `_Transform` subclass. Shared call staging lives in
+`python/quabla/_staging.py`: argument signatures, collision-safe input names,
+Trace lifetime and capture probing, and result reconstruction.
 
-1. **Signature.** `_signature` computes the cache key: pytree structure
+1. **Signature.** `_staging._signature` computes the cache key: pytree structure
    (including node classes and aux data), shape and dtype per array leaf,
    and static values (Python scalars, static arguments).
 2. **Cache.** `_TraceCache` is an LRU of at most `max_traces` entries
    (`_DEFAULT_MAX_TRACES = 8`) that warns with `RetraceWarning` on eviction.
    Caches are keyed by the root function and the chain of transforms
    applied to it.
-3. **Trace.** `_trace` creates a `TensorTraceGraph`, adds one named input per
+3. **Trace.** `_staging._trace` creates a `TensorTraceGraph`, adds one named input per
    array leaf (the name is the pytree path, which is what `as_text()`
    shows), calls the Python function inside `_begin_trace`/`_end_trace`,
    and lifts the outputs.
@@ -373,8 +376,14 @@ extension's region builders (`tensor_cond`, `tensor_fori_loop_region`,
 `tensor_scan_region`, `tensor_while_loop_region`, or the unrolled
 `tensor_fori_loop`/`tensor_scan`), and runs a Python loop for eager inputs.
 
-`_custom.py` traces `fun` and the rule functions and records them with
-`TensorTraceGraph._custom_rule` and `_custom_call`.
+`_custom.py` builds the differentiation rules while `_staging` binds their
+arguments and reconstructs custom-call results. `optim.Trainer` and
+`distributed.value_and_grad` also use `_TraceArguments` for leaf positions,
+names, input values and native input specifications. The distributed native
+callback retains only static leaves and structure, so caching it does not pin
+an old batch. Trainer opts into scalar constant normalization; distributed
+losses still require a scalar array, and custom rules retain their explicit
+argument and capture restrictions.
 
 An op made of other ops lives at the lowest layer that its rules need:
 
@@ -399,6 +408,14 @@ is a `while_loop` and whose backward pass is another solve. `optim.Trainer`
 on a device traces the loss once and hands it to the native executor
 `_cuda_trainer_optimizer` or `_mlx_trainer_optimizer`, which compile the
 loss, its gradient, and the optimizer update into retained device state.
+Both executors and CUDA distributed differentiation share
+`build_scalar_value_and_grad_program`: it validates a scalar loss and the
+requested parameters, builds the symbolic VJP, and orders the outputs as
+loss followed by gradients in request order. This construction runs without
+a device or Python execution and is tested against the CPU reference.
+The backend adapters retain their cotangent input names, diagnostic labels,
+precision and admission checks, native plan extraction, and retained-input
+policies.
 
 ## 13.9 Invariants Worth Knowing
 

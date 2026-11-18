@@ -17,14 +17,12 @@ from ._errors import UnsupportedOperationError as _UnsupportedOperationError
 from ._quabla import Tensor as _Tensor
 from ._quabla import TraceTensor as _TraceTensor
 from ._quabla import bool_ as _bool_
+from ._staging import _TraceArguments
 from ._transforms import (
     _DEFAULT_MAX_TRACES,
     _TraceCache,
     _argnums_config,
-    _argument_ranges,
-    _leaf_names,
     _normalize_argnums,
-    _signature,
 )
 from .tree import _unflatten
 
@@ -78,17 +76,16 @@ class _DistributedValueAndGrad:
             raise ValueError(
                 "mapped-input gradients are unsupported; argnums must be replicated"
             )
-        in_node, leaves, arrays, key, traced = _signature(args, (), argnums)
-        if traced:
+        arguments = _TraceArguments.prepare(self._fun, args, argnums)
+        in_node, leaves, names = arguments.in_node, arguments.leaves, arguments.names
+        if arguments.traced:
             raise _UnsupportedOperationError(
                 "distributed.value_and_grad cannot run inside another transform",
                 op="distributed.value_and_grad",
                 device="cuda",
             )
-        names = _leaf_names(self._fun, in_node)
-        ranges = _argument_ranges(in_node)
-        mapped = [position for argnum in shard_argnums for position in ranges[argnum]]
-        parameters = [position for argnum in argnums for position in ranges[argnum]]
+        mapped = arguments.positions(shard_argnums)
+        parameters = arguments.positions(argnums)
         if not mapped or not parameters:
             raise ValueError("batch and parameter arguments must have array leaves")
         batch_size = None
@@ -120,20 +117,8 @@ class _DistributedValueAndGrad:
             )
 
         def build():
-            # Keep only static leaves in the adapter: array values vary without
-            # retracing, and retaining their data would pin an old batch.
-            template = [None if type(leaf) is _Tensor else leaf for leaf in leaves]
-            array_positions = [
-                position
-                for position, leaf in enumerate(leaves)
-                if type(leaf) is _Tensor
-            ]
-
-            def flat_loss(*inputs):
-                values = template.copy()
-                for position, value in zip(array_positions, inputs):
-                    values[position] = value
-                result = self._fun(*_unflatten(in_node, iter(values)))
+            def checked_loss(*values):
+                result = self._fun(*values)
                 if type(result) is not _TraceTensor:
                     raise TypeError(
                         "distributed.value_and_grad requires a single scalar array loss"
@@ -144,26 +129,17 @@ class _DistributedValueAndGrad:
                     )
                 return result
 
-            specs = [
-                (names[p], leaves[p].shape, leaves[p].dtype) for p in array_positions
-            ]
             return _quabla.tensor_value_and_grad_data_parallel_cuda_fn(
-                flat_loss,
-                specs,
+                arguments.flat_function(checked_loss),
+                arguments.input_specs(),
                 [names[p] for p in active_parameters],
                 [names[p] for p in mapped],
                 self._devices,
                 self._reduction,
             )
 
-        executable = self._cache.lookup(key, build, self)
-        inputs = dict(
-            zip(
-                (name for name, leaf in zip(names, leaves) if type(leaf) is _Tensor),
-                arrays,
-            )
-        )
-        value, gradients = executable(inputs)
+        executable = self._cache.lookup(arguments.key, build, self)
+        value, gradients = executable(arguments.input_values())
         grad_values = [
             None if leaves[p].dtype == _bool_ else gradients[names[p]]
             for p in parameters
