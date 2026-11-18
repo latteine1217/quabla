@@ -1,4 +1,4 @@
-# Quabla Developer Guide
+# Quabla User Guide
 
 This guide explains how to use Quabla and how it works inside. It is written
 as a sequence of chapters: the first ones teach the Python API from the
@@ -15,9 +15,23 @@ The guide complements, and does not replace, the other documents:
   and validation runs.
 - [CHANGELOG](https://github.com/latteine1217/quabla/blob/main/CHANGELOG.md) lists what changed in each release.
 
-Every code example in the guide was run against Quabla v0.5.0 on the CPU
-backend unless it says otherwise; printed output is shown in a `text` block
-right after the code.
+The guide targets the public 1.x Python API. Printed examples were
+originally recorded with v0.5.0 on CPU unless noted otherwise; this does not
+imply that every example has been rerun for each release. Check the
+[CHANGELOG](https://github.com/latteine1217/quabla/blob/main/CHANGELOG.md)
+for changes that can affect numerical output.
+
+## Choose a Reading Path
+
+- New to Quabla: start with [Getting Started](01-getting-started.md), then
+  [Arrays](02-arrays.md) and [Function Transforms](03-transforms.md).
+- Building a PINN: continue to the [PINN tutorial](11-pinn-tutorial.md),
+  then [Optimization](07-optimization.md) and [Devices](10-devices.md).
+- Familiar with JAX: review [dtypes](02-arrays.md#22-dtypes-and-promotion),
+  [tracing and limitations](12-performance-debugging.md), and
+  [device selection](10-devices.md#101-choosing-a-device).
+- Contributing: read [Architecture](13-architecture.md) and
+  [Contributing and Extending](14-contributing.md).
 
 ## Chapters
 
