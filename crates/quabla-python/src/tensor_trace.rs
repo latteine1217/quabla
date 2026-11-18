@@ -3681,17 +3681,6 @@ fn trace_tensor_or_scalar_operand(
     )
 }
 
-/// Symbolic VJP gradient maps omit `bool` inputs; report a request for one
-/// as such instead of as a missing input.
-fn ensure_differentiable_trace_input(graph: &TensorTraceGraph, name: &str) -> PyResult<()> {
-    graph
-        .ir
-        .lock()
-        .map_err(|_| PyValueError::new_err("tensor trace graph lock is poisoned"))?
-        .ensure_differentiable_input(name)
-        .map_err(PyValueError::new_err)
-}
-
 fn trace_compare_operand(
     lhs: &TraceTensor,
     rhs: &Bound<'_, PyAny>,
@@ -4557,8 +4546,13 @@ fn compile_cuda_scalar_value_and_grad_with_precision(
 ) -> PyResult<(CudaTrainingPlan, BTreeMap<String, TensorNodeId>)> {
     use quabla_core::compiler::QuablaCompileError;
 
-    let (program, parameter_names) =
-        build_cuda_scalar_value_and_grad_program(loss, parameter_names)?;
+    let (program, parameter_names) = build_scalar_value_and_grad_program(
+        loss,
+        parameter_names,
+        CUDA_LOSS_COTANGENT_NAME,
+        "CUDA",
+    )
+    .map_err(PyValueError::new_err)?;
     let target = QuablaTarget::Cuda { device_ordinal };
     let executable = QuablaCompiler
         .compile_many_checked_with_precision(&program, target, precision)
@@ -4606,45 +4600,47 @@ fn value_and_named_outputs(
 
 /// Returns the loss followed by each requested gradient as one ordered
 /// program, together with the requested names in output order.
-fn build_cuda_scalar_value_and_grad_program(
+/// Backend adapters supply their existing seed name and diagnostic label;
+/// construction itself requires neither Python execution nor a device.
+fn build_scalar_value_and_grad_program(
     loss: &TensorTraceResult,
     parameter_names: Vec<String>,
-) -> PyResult<(QuablaMultiOutputProgram, Vec<String>)> {
+    cotangent_name: &str,
+    backend: &str,
+) -> Result<(QuablaMultiOutputProgram, Vec<String>), String> {
     if parameter_names.is_empty() {
-        return Err(PyValueError::new_err(
-            "CUDA value-and-grad requires at least one parameter name",
+        return Err(format!(
+            "{backend} value-and-grad requires at least one parameter name"
         ));
     }
     if !loss.output.shape.is_empty() {
-        return Err(PyValueError::new_err(format!(
-            "CUDA value-and-grad requires a scalar output, got shape {:?}",
+        return Err(format!(
+            "{backend} value-and-grad requires a scalar output, got shape {:?}",
             loss.output.shape
-        )));
+        ));
     }
-    let (graph, loss_node_id, gradients) = loss
-        .symbolic_vjp_graph(CUDA_LOSS_COTANGENT_NAME)
-        .map_err(PyValueError::new_err)?;
+    let (graph, loss_node_id, gradients) = loss.symbolic_vjp_graph(cotangent_name)?;
     let mut output_node_ids = vec![loss_node_id];
     let mut requested_names = Vec::with_capacity(parameter_names.len());
     let mut seen = BTreeSet::new();
     for parameter_name in parameter_names {
         if !seen.insert(parameter_name.clone()) {
-            return Err(PyValueError::new_err(format!(
-                "duplicate parameter name {parameter_name:?}"
-            )));
+            return Err(format!("duplicate parameter name {parameter_name:?}"));
         }
-        ensure_differentiable_trace_input(&loss.graph, &parameter_name)?;
+        // Bool inputs have no VJP map entry; diagnose their dtype before
+        // looking up the gradient so they are not reported as undeclared.
+        loss.graph
+            .ir
+            .lock()
+            .map_err(|_| "tensor trace graph lock is poisoned".to_string())?
+            .ensure_differentiable_input(&parameter_name)?;
         let gradient_node_id = gradients.get(&parameter_name).copied().ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "parameter {parameter_name:?} is not declared in the loss trace"
-            ))
+            format!("parameter {parameter_name:?} is not declared in the loss trace")
         })?;
         requested_names.push(parameter_name);
         output_node_ids.push(gradient_node_id);
     }
-    let program = graph
-        .into_multi_output_program(output_node_ids)
-        .map_err(PyValueError::new_err)?;
+    let program = graph.into_multi_output_program(output_node_ids)?;
     Ok((program, requested_names))
 }
 
@@ -4737,8 +4733,13 @@ pub fn tensor_value_and_grad_data_parallel_cuda_fn(
     }
 
     let traced = trace_tensor_python_function(py, function, shard_input_specs)?;
-    let (program, parameter_names) =
-        build_cuda_scalar_value_and_grad_program(&traced, parameter_names)?;
+    let (program, parameter_names) = build_scalar_value_and_grad_program(
+        &traced,
+        parameter_names,
+        CUDA_LOSS_COTANGENT_NAME,
+        "CUDA",
+    )
+    .map_err(PyValueError::new_err)?;
     let plan = program.freeze().map_err(PyValueError::new_err)?;
     // The NCCL replicas run `f32` plans; a float64 loss is rejected rather
     // than converted. A build without data parallelism reports that first.
@@ -4922,44 +4923,12 @@ fn compile_mlx_scalar_value_and_grad(
     TensorNodeId,
     BTreeMap<String, TensorNodeId>,
 )> {
-    if parameter_names.is_empty() {
-        return Err(PyValueError::new_err(
-            "MLX value-and-grad requires at least one parameter name",
-        ));
-    }
-    if !loss.output.shape.is_empty() {
-        return Err(PyValueError::new_err(format!(
-            "MLX value-and-grad requires a scalar output, got shape {:?}",
-            loss.output.shape
-        )));
-    }
-    let (graph, loss_node_id, gradients) = loss
-        .symbolic_vjp_graph(MLX_LOSS_COTANGENT_NAME)
-        .map_err(PyValueError::new_err)?;
-    let mut output_node_ids = vec![loss_node_id];
-    let mut requested_names = Vec::with_capacity(parameter_names.len());
-    let mut seen = BTreeSet::new();
-    for parameter_name in parameter_names {
-        if !seen.insert(parameter_name.clone()) {
-            return Err(PyValueError::new_err(format!(
-                "duplicate parameter name {parameter_name:?}"
-            )));
-        }
-        ensure_differentiable_trace_input(&loss.graph, &parameter_name)?;
-        let gradient_node_id = gradients.get(&parameter_name).copied().ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "parameter {parameter_name:?} is not declared in the loss trace"
-            ))
-        })?;
-        requested_names.push(parameter_name);
-        output_node_ids.push(gradient_node_id);
-    }
+    let (program, requested_names) =
+        build_scalar_value_and_grad_program(loss, parameter_names, MLX_LOSS_COTANGENT_NAME, "MLX")
+            .map_err(PyValueError::new_err)?;
     // The checked facade, as `jit` compiles: it validates the MLX lowering
     // and rejects a float64 loss, which MLX cannot run.
     use quabla_core::compiler::QuablaCompileError;
-    let program = graph
-        .into_multi_output_program(output_node_ids)
-        .map_err(PyValueError::new_err)?;
     let executable = QuablaCompiler
         .compile_many_checked(&program, QuablaTarget::Mlx)
         .map_err(|error| match error {
@@ -5434,6 +5403,186 @@ pub(crate) fn extract_tensor_map(
         );
     }
     Ok(tensors)
+}
+
+#[cfg(test)]
+mod scalar_training_program_tests {
+    use super::*;
+
+    fn scalar_loss(dtype: TensorDType) -> Result<TensorTraceResult, String> {
+        let graph = TensorTraceGraph::new();
+        let w = graph.add_input("w", vec![], dtype)?;
+        let x = graph.add_input("x", vec![], dtype)?;
+        graph.add_input("unused", vec![], dtype)?;
+        graph.add_input("mask", vec![], TensorDType::Bool)?;
+        let square = x.binary(&x, "mul")?;
+        let output = w.binary(&square, "mul")?;
+        Ok(TensorTraceResult::new(graph, output))
+    }
+
+    #[test]
+    fn scalar_program_preserves_requested_order_dtype_and_zero_gradients() -> Result<(), String> {
+        for dtype in [TensorDType::F32, TensorDType::F64] {
+            let loss = scalar_loss(dtype)?;
+            for (backend, seed) in [
+                ("CUDA", CUDA_LOSS_COTANGENT_NAME),
+                ("MLX", MLX_LOSS_COTANGENT_NAME),
+            ] {
+                let requested = vec!["x".to_string(), "unused".to_string(), "w".to_string()];
+                let (program, names) =
+                    build_scalar_value_and_grad_program(&loss, requested.clone(), seed, backend)?;
+                assert_eq!(names, requested);
+                let plan = program.freeze()?;
+                let (_, gradients) = value_and_named_outputs(plan.output_node_ids(), names);
+                assert_eq!(gradients["x"], plan.output_node_ids()[1]);
+                assert_eq!(gradients["unused"], plan.output_node_ids()[2]);
+                assert_eq!(gradients["w"], plan.output_node_ids()[3]);
+                for cotangent in [1.0, 2.0] {
+                    let inputs = BTreeMap::from([
+                        (
+                            "w".to_string(),
+                            DynamicTensor::with_dtype(vec![], vec![2.0], dtype)?,
+                        ),
+                        (
+                            "x".to_string(),
+                            DynamicTensor::with_dtype(vec![], vec![3.0], dtype)?,
+                        ),
+                        (
+                            "unused".to_string(),
+                            DynamicTensor::with_dtype(vec![], vec![5.0], dtype)?,
+                        ),
+                        (
+                            "mask".to_string(),
+                            DynamicTensor::with_dtype(vec![], vec![0.0], TensorDType::Bool)?,
+                        ),
+                        (
+                            seed.to_string(),
+                            DynamicTensor::with_dtype(vec![], vec![cotangent], dtype)?,
+                        ),
+                    ]);
+                    let values = plan.evaluate_many(&inputs)?;
+                    assert_eq!(values.len(), 4);
+                    for (actual, expected) in
+                        values
+                            .iter()
+                            .zip([18.0, 12.0 * cotangent, 0.0, 9.0 * cotangent])
+                    {
+                        assert_eq!(actual.shape(), &[] as &[usize]);
+                        assert_eq!(actual.dtype(), dtype);
+                        assert_eq!(actual.data().as_ref(), &[expected]);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scalar_program_differentiates_a_loss_with_nested_input_derivatives() -> Result<(), String> {
+        let graph = TensorTraceGraph::new();
+        let w = graph.add_input("w", vec![], TensorDType::F32)?;
+        let x = graph.add_input("x", vec![], TensorDType::F32)?;
+        let square = x.binary(&x, "mul")?;
+        let cube = square.binary(&x, "mul")?;
+        let output = w.binary(&cube, "mul")?;
+        let (first_graph, _, first) =
+            graph.symbolic_vjp_many(&[(output, SymbolicCotangent::Ones)], &[])?;
+        let (second_graph, _, second) =
+            first_graph.symbolic_vjp_many(&[(first["x"].clone(), SymbolicCotangent::Ones)], &[])?;
+        let residual = &second["x"];
+        let loss = residual.binary(residual, "mul")?;
+        let loss = TensorTraceResult::new(second_graph, loss);
+        for (backend, seed) in [
+            ("CUDA", CUDA_LOSS_COTANGENT_NAME),
+            ("MLX", MLX_LOSS_COTANGENT_NAME),
+        ] {
+            let (program, names) =
+                build_scalar_value_and_grad_program(&loss, vec!["w".to_string()], seed, backend)?;
+            assert_eq!(names, ["w"]);
+            let inputs = BTreeMap::from([
+                (
+                    "w".to_string(),
+                    DynamicTensor::with_dtype(vec![], vec![2.0], TensorDType::F32)?,
+                ),
+                (
+                    "x".to_string(),
+                    DynamicTensor::with_dtype(vec![], vec![0.5], TensorDType::F32)?,
+                ),
+                (
+                    seed.to_string(),
+                    DynamicTensor::with_dtype(vec![], vec![1.0], TensorDType::F32)?,
+                ),
+            ]);
+            let values = program.freeze()?.evaluate_many(&inputs)?;
+            // d²(w x³)/dx² = 6 w x; loss = 36 w² x² and dloss/dw = 72 w x².
+            assert_eq!(values[0].data().as_ref(), &[36.0]);
+            assert_eq!(values[1].data().as_ref(), &[36.0]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scalar_program_keeps_validation_precedence_and_seed_names() -> Result<(), String> {
+        for (backend, seed) in [
+            ("CUDA", CUDA_LOSS_COTANGENT_NAME),
+            ("MLX", MLX_LOSS_COTANGENT_NAME),
+        ] {
+            let loss = scalar_loss(TensorDType::F32)?;
+            for (names, expected) in [
+                (
+                    vec![],
+                    format!("{backend} value-and-grad requires at least one parameter name"),
+                ),
+                (
+                    vec!["w".to_string(), "w".to_string()],
+                    "duplicate parameter name \"w\"".to_string(),
+                ),
+                (
+                    vec!["missing".to_string()],
+                    "parameter \"missing\" is not declared in the loss trace".to_string(),
+                ),
+            ] {
+                assert_eq!(
+                    build_scalar_value_and_grad_program(&loss, names, seed, backend).unwrap_err(),
+                    expected
+                );
+            }
+            let error =
+                build_scalar_value_and_grad_program(&loss, vec!["mask".to_string()], seed, backend)
+                    .unwrap_err();
+            assert!(error.contains("bool"), "{error}");
+
+            let graph = TensorTraceGraph::new();
+            let output = graph.add_input("w", vec![1], TensorDType::F32)?;
+            let vector = TensorTraceResult::new(graph, output);
+            assert_eq!(
+                build_scalar_value_and_grad_program(&vector, vec![], seed, backend).unwrap_err(),
+                format!("{backend} value-and-grad requires at least one parameter name"),
+            );
+            assert_eq!(
+                build_scalar_value_and_grad_program(&vector, vec!["w".to_string()], seed, backend)
+                    .unwrap_err(),
+                format!("{backend} value-and-grad requires a scalar output, got shape [1]"),
+            );
+
+            let graph = TensorTraceGraph::new();
+            let output = graph.add_input("w", vec![], TensorDType::F32)?;
+            graph.add_input(seed, vec![], TensorDType::F32)?;
+            let conflict = TensorTraceResult::new(graph, output);
+            let error = build_scalar_value_and_grad_program(
+                &conflict,
+                vec!["w".to_string()],
+                seed,
+                backend,
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("cotangent input name") && error.contains(seed),
+                "{error}"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
