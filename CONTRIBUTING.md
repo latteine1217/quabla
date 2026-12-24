@@ -123,10 +123,11 @@ rules: the MLX and CUDA modules do not name each other, the front-end modules
 backend module, and `unsafe` appears only in the files listed in
 `UNSAFE_ALLOWED`. Two are ratchets on existing debt: a source file stays under
 its entry in `FILE_LINE_CEILINGS` (1500 lines for any file not listed), and
-`TensorOp::` mentions outside `tensor_ir/op.rs` stay under their entry in
-`TENSOR_OP_CEILINGS` (none for a file not listed; `*_tests.rs` files are
-exempt). A ceiling may only go down: when a change shrinks a file or moves
-dispatch into `op.rs`, the test fails until the entry is lowered to the new
+`TensorOp::` mentions outside the op module (`tensor_ir/op.rs` and the files
+under `tensor_ir/op/`) stay under their entry in `TENSOR_OP_CEILINGS` (none
+for a file not listed; `*_tests.rs` files are exempt). A ceiling may only go
+down: when a change shrinks a file or moves dispatch into the op module, the
+test fails until the entry is lowered to the new
 value, so the gain cannot be spent again. Raising a ceiling or allowing
 `unsafe` in a new file is a design decision to justify in the pull request.
 
