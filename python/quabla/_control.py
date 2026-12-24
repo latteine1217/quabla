@@ -28,7 +28,10 @@ def _region_call(function, *args):
     try:
         return function(*args)
     except (TypeError, ValueError) as error:
-        if getattr(error, "_quabla_failure", None) is _BridgeFailure.FOREIGN_TRACE:
+        # The bridge stores the mark in the instance dict; reading it there
+        # skips a user exception's own __getattr__, which may raise.
+        failure = vars(error).get("_quabla_failure")
+        if failure is _BridgeFailure.FOREIGN_TRACE:
             raise TracerError(
                 "control-flow regions cannot close over an outer tracer; "
                 "pass it explicitly using operands= (cond takes positional operands)"
