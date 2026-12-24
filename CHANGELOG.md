@@ -31,9 +31,30 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html). From
   without a scalar form (`matmul`, `solve`, the logical ops). The texts used
   to differ between eager and traced code and between ops (divisor,
   dividend, base, exponent); the exception types are unchanged.
+- `distributed.value_and_grad` raises `UnsupportedOperationError` only when
+  CUDA, NCCL, or the named GPUs are unavailable, as reported by the backend
+  rather than read from the message text; an invalid program or an
+  exception raised by the loss keeps its original type even when its message
+  mentions CUDA or NCCL. Control-flow regions
+  likewise add the `operands=` hint only to a real outer-tracer capture,
+  never to a user exception whose message resembles one.
+- Internal: the CUDA and MLX trainers share one scalar value-and-grad
+  program builder, and `jit`, the other transforms, custom rules,
+  `optim.Trainer`, and `distributed.value_and_grad` stage their arguments
+  through one module (`quabla/_staging.py`).
+- Internal: `cargo test` checks architecture rules over the sources
+  (`crates/quabla-core/tests/architecture.rs`): the MLX and CUDA backends
+  stay apart, front-end modules do not name a backend, `unsafe` stays in a
+  reviewed set of files, and file lengths and `TensorOp` dispatch outside
+  the op module may only shrink.
+- `docs/performance.md` compares Quabla with PyTorch and JAX on PINN
+  training (`examples/benchmark_frameworks.py`).
 
 ### Fixed
 
+- Distinct pytree leaves whose key paths collide (a key containing `/`, for
+  example) receive unique input names; they could map to the same name
+  before. Names without collisions are unchanged.
 - Eager `Tensor` arithmetic, comparisons, `**`, `maximum`/`minimum`,
   `atan2`, `fmod`, `@`, `&`, and `|` accept a `TensorView` operand on either
   side, as traced code already did; they used to raise `TypeError`.
