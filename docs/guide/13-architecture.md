@@ -79,12 +79,28 @@ so the rest of the code compiles unchanged.
 | --- | --- |
 | `tensor.rs` | Eager `Tensor` and `TensorView`; methods dispatch to the tracer when an operand is traced |
 | `tensor_trace.rs` | `TensorTraceGraph`, `TraceTensor`, the bridge methods used by `_transforms.py`, region builders, staged executables, the data-parallel executor, and the device trainer executors |
-| `operand.rs` | The operands that `Tensor` and `TraceTensor` methods accept (a tracer, a `Tensor` or `TensorView`, or a Python number) and the one `TypeError` text for an unsupported operand |
+| `operand.rs` | The operands that `Tensor` and `TraceTensor` methods accept (a tracer, a `Tensor` or `TensorView`, or a Python number), the one `TypeError` text for an unsupported operand, and the binding of sequence operands (`concat`, `stack`) |
 | `composite.rs` | Composite ops (`relu`, `sigmoid`, `maximum`, ...) defined once over the primitives a tracer records, which eager code runs as a cached fused kernel |
 | `compiler.rs` | The Python `Compiler`/`Program`/`Executable` facade |
 | `interop.rs` | Construction from sequences and the buffer protocol, `tolist`, read-only buffer export (never links NumPy) |
 | `repr.rs` | NumPy-style printing |
-| `dtype.rs`, `errors.rs` | dtype objects; raising the Python exception classes from Rust |
+| `dtype.rs`, `errors.rs` | dtype objects; translating source-classified failures into Python exceptions |
+
+Operation adapters share operand binding through `operand.rs`, while each
+keeps its accepted operand types and diagnostics. Binding checks Tracer
+liftability and captures Eager arrays or views without creating a new Trace;
+the traced operation still lifts active enclosing Tracers into the innermost
+Trace. Scalar support stays with each adapter, preserving weak typing and
+the distinction between array-only operations and scalar-aware branches.
+
+Bridge failure classification lives in `errors.rs`. Foreign-trace checks mark
+their exception with a private category; Region adapters use that category to
+add the explicit-operands guidance. CUDA data-parallel compilation has a
+checked path returning the existing `QuablaCompileError`; availability failures
+become `UnsupportedOperationError` with operation and device metadata, while
+invalid programs and other backend failures stay `ValueError`. The original
+Rust compilation method still returns the same diagnostic strings. Neither
+Python adapter classifies failures by diagnostic text.
 
 ## 13.3 The Tensor IR
 

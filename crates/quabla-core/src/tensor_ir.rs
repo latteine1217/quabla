@@ -255,15 +255,16 @@ impl CudaBackend {
         ))
     }
 
-    pub fn compile_data_parallel(
+    /// A typed unavailable failure on builds without the CUDA backend.
+    pub fn compile_data_parallel_checked(
         &self,
         _plan: TensorExecutionPlan,
         _device_ordinals: Vec<usize>,
-    ) -> Result<CudaDataParallelExecutionPlan, String> {
-        Err(format!(
+    ) -> Result<CudaDataParallelExecutionPlan, crate::compiler::QuablaCompileError> {
+        Err(crate::compiler::QuablaCompileError::Unavailable(format!(
             "CUDA data-parallel backend is unavailable for device {}: build Quabla on Linux with --features cuda-nccl",
             self.device_ordinal
-        ))
+        )))
     }
 
     pub fn compile_data_parallel_sharded(
@@ -441,6 +442,25 @@ impl TensorBackend for CudaBackend {
             "CUDA backend is unavailable for device {}: build Quabla on Linux with --features cuda",
             self.device_ordinal
         ))
+    }
+}
+
+impl CudaBackend {
+    /// Legacy text errors; use [`Self::compile_data_parallel_checked`] when
+    /// the caller must distinguish availability from invalid programs.
+    pub fn compile_data_parallel(
+        &self,
+        plan: TensorExecutionPlan,
+        device_ordinals: Vec<usize>,
+    ) -> Result<CudaDataParallelExecutionPlan, String> {
+        use crate::compiler::QuablaCompileError;
+        self.compile_data_parallel_checked(plan, device_ordinals)
+            .map_err(|error| match error {
+                QuablaCompileError::Unavailable(message)
+                | QuablaCompileError::InvalidProgram(message)
+                | QuablaCompileError::Backend(message)
+                | QuablaCompileError::Unsupported { message, .. } => message,
+            })
     }
 }
 

@@ -10,7 +10,9 @@
 
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
+use pyo3::types::PySequence;
 
+use crate::safe_extract;
 use crate::tensor::{extract_scalar, PyTensor, PyTensorView};
 use crate::tensor_trace::TraceTensor;
 
@@ -75,4 +77,53 @@ pub(crate) fn array_operand_error(op: &str, value: &Bound<'_, PyAny>) -> PyErr {
 /// The `TypeError` of the three-argument form `pow(x, y, modulo)`.
 pub(crate) fn modulo_error() -> PyErr {
     PyTypeError::new_err("modulo argument is not supported for tensor power")
+}
+
+/// The array items of a sequence operation (`concat`, `stack`): all eager,
+/// or traced when any item is a tracer, with eager items captured as
+/// constants of its graph. Eager views are accepted only in the traced form.
+pub(crate) enum ArrayOperands {
+    Eager(Vec<PyTensor>),
+    Traced(Vec<TraceTensor>),
+}
+
+impl ArrayOperands {
+    /// Reuses the caller's length read so axis validation and sequence access
+    /// keep their order. `None` leaves the caller responsible for its type error.
+    pub(crate) fn extract(items: &Bound<'_, PySequence>, len: usize) -> PyResult<Option<Self>> {
+        let mut eager = safe_extract::buffer(len)?;
+        for index in 0..len {
+            let item = items.get_item(index)?;
+            match item.extract::<PyRef<'_, PyTensor>>() {
+                Ok(tensor) => eager.push(tensor.clone()),
+                Err(_) => return traced_sequence(items).map(|items| items.map(Self::Traced)),
+            }
+        }
+        Ok(Some(Self::Eager(eager)))
+    }
+}
+
+/// The items of a sequence holding at least one tracer as values of that
+/// tracer's graph. `None` when there is no tracer or another kind of item.
+fn traced_sequence(items: &Bound<'_, PySequence>) -> PyResult<Option<Vec<TraceTensor>>> {
+    let items = safe_extract::vec::<Bound<'_, PyAny>>(items.as_any())?;
+    let Some(tracer) = trace_anchor(items.iter()) else {
+        return Ok(None);
+    };
+    items
+        .iter()
+        .map(|item| tracer.traced_operand(item))
+        .collect::<Option<PyResult<Vec<_>>>>()
+        .transpose()
+}
+
+/// The first tracer among `operands`. It anchors extraction, not ownership:
+/// the traced operation still lifts active enclosing tracers into the
+/// innermost trace.
+pub(crate) fn trace_anchor<'a, 'py: 'a>(
+    operands: impl IntoIterator<Item = &'a Bound<'py, PyAny>>,
+) -> Option<TraceTensor> {
+    operands
+        .into_iter()
+        .find_map(|operand| operand.extract::<TraceTensor>().ok())
 }
