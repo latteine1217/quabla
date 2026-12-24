@@ -293,6 +293,12 @@ def test_implicit_tracer_capture_errors_name_explicit_operands():
 
 
 def test_region_user_exceptions_are_not_classified_by_their_message():
+    class StrictAttributes(ValueError):
+        # Raises a non-AttributeError for a missing attribute, which a
+        # getattr default would not absorb.
+        def __getattr__(self, name):
+            raise KeyError(name)
+
     errors = [
         ValueError("trace_tensor function returned a tensor from a different graph"),
         TypeError("cannot combine TraceTensor values from different graphs"),
@@ -300,6 +306,7 @@ def test_region_user_exceptions_are_not_classified_by_their_message():
             "a TraceTensor of another trace was combined with this trace; "
             "user diagnostic mentioning tensor_* helper or region trace"
         ),
+        StrictAttributes("user exception with a strict __getattr__"),
     ]
     for original in errors:
         def body(index, carry):
