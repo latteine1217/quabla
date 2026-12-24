@@ -145,8 +145,18 @@ fn workspace_sources() -> Vec<Source> {
 }
 
 /// Whether `line` names the module `module` as a path segment (`cuda::`),
-/// so identifiers such as `CudaKernel` or `mlx_sys::` do not match.
+/// so identifiers such as `CudaKernel` or `mlx_sys::` do not match. A `use`
+/// line also matches the module as a whole word, which catches an imported
+/// module (`use super::mlx as other;`, `use super::{cuda, region};`); an
+/// import group split over several lines is not seen.
 fn names_module(line: &str, module: &str) -> bool {
+    let code = line.trim_start();
+    let is_use = code.starts_with("use ") || (code.starts_with("pub") && code.contains(" use "));
+    if is_use {
+        return code
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == module);
+    }
     let needle = format!("{module}::");
     line.match_indices(&needle).any(|(at, _)| {
         line[..at]
@@ -179,6 +189,26 @@ fn report_stale(table_name: &str, stale: Vec<String>) {
         &format!("Lower or remove these entries in {table_name} in tests/architecture.rs."),
         stale,
     );
+}
+
+#[test]
+fn names_module_sees_paths_and_imported_modules_only() {
+    for line in [
+        "let plan = mlx::compile(ir);",
+        "use super::mlx as other;",
+        "use super::{mlx, region};",
+        "pub(crate) use super::mlx;",
+    ] {
+        assert!(names_module(line, "mlx"), "{line}");
+    }
+    for line in [
+        "let kernel = MlxKernel::new();",
+        "use mlx_sys::mlx_array;",
+        "let name = \"mlx_backend\";",
+        "use super::region;",
+    ] {
+        assert!(!names_module(line, "mlx"), "{line}");
+    }
 }
 
 #[test]
