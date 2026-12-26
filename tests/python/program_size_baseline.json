@@ -1,0 +1,12 @@
+{
+  "cg_grad": 360,
+  "fori_grad": 17,
+  "gather_grad": 13,
+  "hessian_rosenbrock": 77,
+  "max_grad": 14,
+  "norm_grad": 48,
+  "odeint_grad": 42,
+  "pinn_value_and_grad": 99,
+  "scan_grad": 24,
+  "scatter_add_grad": 11
+}
