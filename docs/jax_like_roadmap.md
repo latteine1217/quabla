@@ -1,5 +1,31 @@
 # Rust SciML Runtime Roadmap
 
+## Performance Gate and Coverage (2026-12-27)
+
+This closes the coverage and performance-gate parts of item 6 of the
+1.0.x plan below (owner, 2026-12-27: total-size ratchet plus
+size-independence, a 1.10 release threshold, coverage reported without a
+threshold).
+
+| Check | Where it runs | What fails it |
+| --- | --- | --- |
+| `tests/python/test_program_size.py` | Every CI run and wheel build (run by `run_suites.sh`) | A representative program compiling to more nodes than `tests/python/program_size_baseline.json`, or its size growing with the data size |
+| `tests/perf/ab_training.py` | Before a release, on the release hosts (CPU; CUDA on home-gpu) | The candidate's median resident PINN training step exceeding 1.10 times the last release's, both run interleaved in one session |
+| `tests/coverage.sh` (`coverage.yml`) | Pushes to `main`, on demand, and pull requests changing it | Nothing: it reports Rust and Python line coverage of the CPU build |
+
+Why wall time stays out of CI: on one Apple M3, the 1.1.1 resident PINN step
+(float64, width 16, 256 points) measured 0.203–0.220 ms in one session and
+0.157–0.164 ms in another on the same day. Interleaved in one session,
+v1.0.2 against 1.1.1 gave medians 0.161 and 0.160 ms on that CPU, and on
+home-gpu (float32, five runs each) 0.885/0.939, 0.890/0.873 and
+0.930/0.938 ms for the three configurations of `docs/performance.md`, so
+1.1.1 has no training regression beyond that noise; home-gpu runs both
+versions about 10% slower than on 2026-11-06. The first
+`ab_training.py` runs against v1.1.0 pass: CPU ratio 0.992, CUDA ratios
+1.008, 0.963 and 0.964, with bootstrap 95% intervals reaching 1.11 on
+home-gpu at five runs. Coverage of the CPU build on macOS: Rust lines
+88.4% (regions 87.2%, functions 81.3%), Python 96%.
+
 ## v1.1.1 Release Record (2026-12-26)
 
 A patch release of the changes merged after 1.1.0 (the `CHANGELOG.md`
