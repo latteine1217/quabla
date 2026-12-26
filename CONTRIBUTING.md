@@ -68,6 +68,14 @@ take effect without a rebuild while Rust changes still need one. The first
 that build; if `quabla.__file__` does not point into `python/quabla/`
 afterwards, run `python -m pip uninstall quabla` and build again.
 
+`tests/python/test_program_size.py` is the performance gate CI can run
+exactly: it fails when a representative program (the PINN gradient, loops,
+solvers, `gather`, `norm`, and others) compiles to more nodes than
+`tests/python/program_size_baseline.json` records, or when its size grows
+with the data size. When a change grows a program on purpose, rewrite the
+baseline with `QUABLA_UPDATE_PROGRAM_SIZE=1 python
+tests/python/test_program_size.py` and say why in the commit message.
+
 NumPy is an optional runtime dependency: importing `quabla` never imports
 it, and the tests that need it report `SKIP` without it. Install it
 (`python -m pip install numpy`) to run them; CI does.
