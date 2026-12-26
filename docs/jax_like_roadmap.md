@@ -1,5 +1,24 @@
 # Rust SciML Runtime Roadmap
 
+## v1.1.1 Release Record (2026-12-26)
+
+A patch release of the changes merged after 1.1.0 (the `CHANGELOG.md`
+1.1.1 section); it adds no API. The source was validated at e86b8b8, which
+differs from the release commit only in GitHub workflow pins (#14) and the
+version metadata:
+
+- macOS arm64, Python 3.13: `cargo fmt`, ruff, pyright, Clippy on the CPU,
+  MLX and x86_64 Linux CUDA/NCCL builds, `cargo test --workspace` (314
+  passed, 12 ignored), `cargo deny`, and every Python suite on the CPU build
+  (419 passed, 0 failed). With the MLX build and `QUABLA_MLX_TEST=1`: Rust
+  358 passed, 16 ignored; every Python suite 463 passed, 0 failed, none
+  gated off.
+- home-gpu (GTX 1660 SUPER, NVRTC 13.1): Clippy with CUDA, Rust with
+  `QUABLA_CUDA_TEST=1` (398 passed, 14 ignored), and every Python suite on
+  the CUDA build (430 passed, 0 failed, none gated off).
+- Not run: the two-GPU NCCL run (lab-server rejected the SSH key), Linux
+  aarch64, and Python versions other than 3.13 outside CI.
+
 ## v1.1.0 Plan: Bug fixes and robustness (2026-11-08)
 
 The owner designated 1.1.0 as the bug-fix release on 2026-11-07. This is

@@ -182,10 +182,12 @@ when updating code written for 0.x.
 
 ## Release and Validation
 
-Release 1.1.0 is a bug-fix release that preserves the public API. It repairs
-numerical boundaries, input validation, serialization, control flow, solvers
-and linear algebra, and completes the Python protocols of tensors. See the
-[release notes](CHANGELOG.md#110---2026-11-09).
+Release 1.1.1 is a patch release that preserves the public API; see its
+[release notes](CHANGELOG.md#111---2026-12-26). It builds on 1.1.0, the
+bug-fix release that repairs numerical boundaries, input validation,
+serialization, control flow, solvers and linear algebra, and completes the
+Python protocols of tensors (see the
+[1.1.0 notes](CHANGELOG.md#110---2026-11-09)).
 
 CPU, MLX and CUDA/NCCL acceptance is recorded in the
 [roadmap](docs/jax_like_roadmap.md#v110-plan-bug-fixes-and-robustness-2026-11-08);
