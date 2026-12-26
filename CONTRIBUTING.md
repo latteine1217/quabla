@@ -76,6 +76,15 @@ with the data size. When a change grows a program on purpose, rewrite the
 baseline with `QUABLA_UPDATE_PROGRAM_SIZE=1 python
 tests/python/test_program_size.py` and say why in the commit message.
 
+Wall time is gated before each release, on the machines that ship it
+rather than in CI: `tests/perf/ab_training.py --baseline <last tag>
+--device cpu` (and `--device cuda` on the CUDA host) builds the last release
+and the candidate, runs resident PINN training on both interleaved in one
+session, and fails when the candidate's median step time exceeds 1.10 times
+the baseline's. Use `--runs 9` or more on a noisy host; the reported 95%
+interval shows how much of a ratio is noise. It builds committed revisions,
+not the working tree, and keeps its worktrees and builds under `--workdir`.
+
 NumPy is an optional runtime dependency: importing `quabla` never imports
 it, and the tests that need it report `SKIP` without it. Install it
 (`python -m pip install numpy`) to run them; CI does.
