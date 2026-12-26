@@ -16,6 +16,10 @@ version metadata:
 - home-gpu (GTX 1660 SUPER, NVRTC 13.1): Clippy with CUDA, Rust with
   `QUABLA_CUDA_TEST=1` (398 passed, 14 ignored), and every Python suite on
   the CUDA build (430 passed, 0 failed, none gated off).
+  Correction (2026-12-27): that host's test environment lacked NumPy, so 34
+  NumPy-dependent tests reported `SKIP`. With NumPy installed, the same
+  build passes every Python suite with CUDA: 466 passed, 0 failed, and only
+  the seven MLX or NCCL tests skipped.
 - Not run: the two-GPU NCCL run (lab-server rejected the SSH key), Linux
   aarch64, and Python versions other than 3.13 outside CI.
 
