@@ -19,6 +19,18 @@ version metadata:
 - Not run: the two-GPU NCCL run (lab-server rejected the SSH key), Linux
   aarch64, and Python versions other than 3.13 outside CI.
 
+Publication: on db2e0c7, CI and the dependency audit pass, and a manual
+Wheels run without upload (51945892470) builds every distribution, which
+exercises the artifact and publish actions updated in #14. The tag run
+[Wheels 51950185468](https://github.com/latteine1217/quabla/actions/runs/51950185468)
+builds Linux x86_64 and aarch64 (CPU/CUDA/NCCL), macOS arm64 CPU, macOS
+arm64 MLX and the sdist, and its owner-approved TestPyPI and PyPI jobs pass.
+PyPI holds 16 `quabla` and five `quabla-mlx` files, with filenames and
+SHA-256 digests identical to TestPyPI. Both packages, installed from
+TestPyPI and from PyPI into fresh environments on macOS arm64 with Python
+3.13, import as 1.1.1 and evaluate a gradient. Published Linux wheels were
+not installed on GPU hardware.
+
 ## v1.1.0 Plan: Bug fixes and robustness (2026-11-08)
 
 The owner designated 1.1.0 as the bug-fix release on 2026-11-07. This is
