@@ -85,6 +85,11 @@ the baseline's. Use `--runs 9` or more on a noisy host; the reported 95%
 interval shows how much of a ratio is noise. It builds committed revisions,
 not the working tree, and keeps its worktrees and builds under `--workdir`.
 
+`tests/coverage.sh PYTHON` measures Rust and Python line coverage of the CPU
+build (it needs `cargo-llvm-cov` and the `llvm-tools-preview` component);
+`.github/workflows/coverage.yml` runs it on `main` and reports the totals in
+the job summary, without a threshold.
+
 NumPy is an optional runtime dependency: importing `quabla` never imports
 it, and the tests that need it report `SKIP` without it. Install it
 (`python -m pip install numpy`) to run them; CI does.
