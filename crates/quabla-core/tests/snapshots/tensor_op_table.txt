@@ -1021,26 +1021,29 @@ d/dx: [3, 2] [-1.811562113e-2, 9.634043699e-1, 2.008726338e-1, -4.090401884e-1, 
 %31 = matmul(%10, %30) : tensor<2x2xf64>
 %32 = matmul(%6, %31) : tensor<3x2xf64>
 %33 = sub(%30, %32) : tensor<3x2xf64>
-%34 = div(%33, %13) : tensor<3x2xf64>
-%35 = add(%29, %34) : tensor<3x2xf64>
-%36 = mul(%14, %12) : tensor<2x2xf64>
-%37 = transpose(%36, axes=[1, 0]) : tensor<2x2xf64>
-%38 = add(%36, %37) : tensor<2x2xf64>
-%39 = mul(%24, %38) : tensor<2x2xf64>
-%40 = matmul(%9, %39) : tensor<2x2xf64>
-%41 = transpose(%40, axes=[1, 0]) : tensor<2x2xf64>
-%42 = reshape(%3) : tensor<1x2xf64>
-%43 = reshape(%5) : tensor<1x2xf64>
-%44 = mul(%35, %42) : tensor<3x2xf64>
-%45 = mul(%6, %43) : tensor<3x2xf64>
-%46 = mul(%6, %42) : tensor<3x2xf64>
-%47 = add(%44, %45) : tensor<3x2xf64>
-%48 = matmul(%47, %8) : tensor<3x2xf64>
-%49 = matmul(%46, %41) : tensor<3x2xf64>
-%50 = add(%48, %49) : tensor<3x2xf64>
-%51 = add(%50, %50) : tensor<3x2xf64>
-kernel ops: ["input", "constant", "broadcast", "input", "constant", "broadcast", "svd_u", "svd_s", "svd_vh", "transpose", "transpose", "matmul", "matmul", "reshape", "reshape", "add", "sub", "mul", "constant", "equal", "cast", "add", "constant", "div", "sub", "mul", "transpose", "add", "mul", "matmul", "matmul", "matmul", "matmul", "sub", "div", "add", "mul", "transpose", "add", "mul", "matmul", "transpose", "reshape", "reshape", "mul", "mul", "mul", "add", "matmul", "matmul", "add", "add"]
-fusion: [TensorFusionRegion { output_node_id: 28, node_ids: [27, 28], input_node_ids: [24, 25, 26] }, TensorFusionRegion { output_node_id: 39, node_ids: [38, 39], input_node_ids: [24, 36, 37] }, TensorFusionRegion { output_node_id: 47, node_ids: [35, 44, 45, 47], input_node_ids: [6, 29, 34, 42, 43] }, TensorFusionRegion { output_node_id: 51, node_ids: [50, 51], input_node_ids: [48, 49] }]
+%34 = compare(%13, %18, kind=equal) : tensor<1x2xi1>
+%35 = where(%34, %22, %13) : tensor<1x2xf64>
+%36 = div(%33, %35) : tensor<3x2xf64>
+%37 = where(%34, %18, %36) : tensor<3x2xf64>
+%38 = add(%29, %37) : tensor<3x2xf64>
+%39 = mul(%14, %12) : tensor<2x2xf64>
+%40 = transpose(%39, axes=[1, 0]) : tensor<2x2xf64>
+%41 = add(%39, %40) : tensor<2x2xf64>
+%42 = mul(%24, %41) : tensor<2x2xf64>
+%43 = matmul(%9, %42) : tensor<2x2xf64>
+%44 = transpose(%43, axes=[1, 0]) : tensor<2x2xf64>
+%45 = reshape(%3) : tensor<1x2xf64>
+%46 = reshape(%5) : tensor<1x2xf64>
+%47 = mul(%38, %45) : tensor<3x2xf64>
+%48 = mul(%6, %46) : tensor<3x2xf64>
+%49 = mul(%6, %45) : tensor<3x2xf64>
+%50 = add(%47, %48) : tensor<3x2xf64>
+%51 = matmul(%50, %8) : tensor<3x2xf64>
+%52 = matmul(%49, %44) : tensor<3x2xf64>
+%53 = add(%51, %52) : tensor<3x2xf64>
+%54 = add(%53, %53) : tensor<3x2xf64>
+kernel ops: ["input", "constant", "broadcast", "input", "constant", "broadcast", "svd_u", "svd_s", "svd_vh", "transpose", "transpose", "matmul", "matmul", "reshape", "reshape", "add", "sub", "mul", "constant", "equal", "cast", "add", "constant", "div", "sub", "mul", "transpose", "add", "mul", "matmul", "matmul", "matmul", "matmul", "sub", "equal", "where", "div", "where", "add", "mul", "transpose", "add", "mul", "matmul", "transpose", "reshape", "reshape", "mul", "mul", "mul", "add", "matmul", "matmul", "add", "add"]
+fusion: [TensorFusionRegion { output_node_id: 28, node_ids: [27, 28], input_node_ids: [24, 25, 26] }, TensorFusionRegion { output_node_id: 42, node_ids: [41, 42], input_node_ids: [24, 39, 40] }, TensorFusionRegion { output_node_id: 50, node_ids: [37, 38, 47, 48, 50], input_node_ids: [6, 29, 34, 36, 45, 46] }, TensorFusionRegion { output_node_id: 54, node_ids: [53, 54], input_node_ids: [51, 52] }]
 --- jvp
 %0 = input[name=x] : tensor<3x2xf64>
 %1 = constant[value=1] : tensor<f64>

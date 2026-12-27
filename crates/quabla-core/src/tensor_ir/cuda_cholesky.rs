@@ -35,6 +35,16 @@ pub(super) fn primal_source(function: &str, n: usize) -> String {
         }}
         __syncthreads();
     }}
+    // A pivot that is not positive (or NaN) fails the factorization: as JAX's
+    // `potrf` lowering, the whole lower triangle becomes NaN.
+    __shared__ int failed;
+    if (threadIdx.x == 0U) {{
+        int bad = 0;
+        for (unsigned long long k = 0; k < {n}ULL; ++k) if (!(out[k * {n}ULL + k] > 0.0f)) bad = 1;
+        failed = bad;
+    }}
+    __syncthreads();
+    if (failed) for (unsigned long long i = threadIdx.x; i < count; i += blockDim.x) if (i / {n}ULL >= i % {n}ULL) out[i] = __int_as_float(0x7fc00000);
 }}
 "#
     )
@@ -183,6 +193,9 @@ pub(super) fn ad_source(function: &str, n: usize, kind: CholeskyAdKind) -> Strin
         };
         source.push_str(&format!("if(tid==0U){{Jet reduced=mul(cotangents[diagonal],root(residuals[diagonal],1));{diagonal_output}shared_reduced=reduced;}}\n__syncthreads();\nfor(unsigned long long k=tid;k<j;k+=stride){{Jet product=neg(shared_reduced);cotangents[j*n+k]=add(cotangents[j*n+k],mul(product,values[j*n+k]));cotangents[j*n+k]=add(cotangents[j*n+k],mul(product,values[j*n+k]));}}\n__syncthreads();\n}}\n"));
     }
-    source.push_str("}\n");
+    // The primal's failure rule (see `fail_to_nan`): a failed factor makes the
+    // lower triangle of every derivative NaN, as JAX. Both sweeps end with
+    // `__syncthreads()`, so the factor jets and the outputs are complete here.
+    source.push_str("int failed=0;for(unsigned long long k=0;k<n;++k)if(!(values[k*n+k].v>0.0f))failed=1;\nif(failed)for(unsigned long long i=tid;i<count;i+=stride)if(i/n>=i%n)out[i]=__int_as_float(0x7fc00000);\n}\n");
     source
 }

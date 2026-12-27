@@ -543,6 +543,83 @@ def test_lstsq_matches_numpy():
         assert_close(gradient, expected, 1e-7)
     raises(ValueError, qb.linalg.lstsq, a, rng.normal(size=7), match="agree on rows")
 
+
+def test_lstsq_of_rank_deficient_matrices_is_minimum_norm_like_numpy():
+    rng = np.random.default_rng(15)
+    # NumPy's and JAX's answer for this rank-one matrix is [0.2, 0.4].
+    rank_one = np.array([[1.0, 2.0], [2.0, 4.0], [3.0, 6.0]])
+    assert_close(qb.linalg.lstsq(rank_one, np.array([1.0, 2.0, 3.0])), [0.2, 0.4], 1e-12)
+
+    def low_rank(m, n, rank):
+        return rng.normal(size=(m, rank)) @ rng.normal(size=(rank, n))
+
+    cases = (
+        (low_rank(7, 4, 2), rng.normal(size=(7, 3))),  # tall
+        (low_rank(3, 6, 2), rng.normal(size=3)),  # wide
+        (low_rank(5, 5, 3), rng.normal(size=(5, 2))),  # square
+        (np.zeros((4, 3)), rng.normal(size=4)),  # rank zero
+        (rank_one, rng.normal(size=(3, 2))),
+    )
+    # A wrapper of its own, so these shapes do not evict the traces that
+    # other tests keep for `qb.jit(qb.linalg.lstsq)`.
+    jitted = qb.jit(lambda m, r: qb.linalg.lstsq(m, r))
+    for matrix, rhs in cases:
+        expected = np.linalg.lstsq(matrix, rhs, rcond=None)[0]
+        assert_close(qb.linalg.lstsq(matrix, rhs), expected, 1e-10)
+        assert_close(jitted(matrix, rhs), expected, 1e-10)
+        # The residuals are those of the minimum-norm solution, where NumPy
+        # returns an empty array.
+        _, residuals = qb.linalg.lstsq(matrix, rhs, return_residuals=True)
+        assert_close(residuals, np.sum((rhs - matrix @ expected) ** 2, axis=0), 1e-10)
+    # A batch mixing ranks: each matrix gets NumPy's answer.
+    full = rng.normal(size=(7, 4))
+    batch = np.stack([low_rank(7, 4, 2), full, low_rank(7, 4, 1)])
+    rhs = rng.normal(size=(7, 2))
+    expected = np.stack([np.linalg.lstsq(matrix, rhs, rcond=None)[0] for matrix in batch])
+    assert_close(qb.linalg.lstsq(batch, rhs), expected, 1e-10)
+    assert_close(jitted(batch, rhs), expected, 1e-10)
+
+
+def test_lstsq_gradient_of_a_batch_with_singular_r_matches_jax():
+    # A full-rank matrix, a rank-one one, and one with a zero column (its `R`
+    # is exactly singular). The expected gradients of `lstsq(a, b).sum()`
+    # with respect to `a` were computed with JAX 0.12.2 (x64, CPU):
+    #   jax.jit(jax.grad(lambda a: jax.vmap(
+    #       lambda m: jnp.linalg.lstsq(m, b)[0])(a).sum()))(batch)
+    b = np.array([1.0, 2.0, 3.0])
+    batch = np.array(
+        [
+            [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+            [[1.0, 0.0], [2.0, 0.0], [3.0, 0.0]],
+            [[1.0, 2.0], [2.0, 4.0], [3.0, 6.0]],
+        ]
+    )
+    expected = np.array(
+        [
+            [
+                [-0.3333333333333329, -0.666666666666666],
+                [-0.33333333333333326, -0.6666666666666666],
+                [-0.6666666666666664, -1.333333333333333],
+            ],
+            [
+                [-0.07142857142857141, 0.07142857142857141],
+                [-0.14285714285714288, 0.14285714285714288],
+                [-0.2142857142857143, 0.2142857142857143],
+            ],
+            [
+                [-0.00285714285714285, -0.02],
+                [-0.00571428571428569, -0.03999999999999998],
+                [-0.00857142857142854, -0.05999999999999996],
+            ],
+        ]
+    )
+
+    def loss(a):
+        return qb.linalg.lstsq(a, b).sum()
+
+    assert_close(qb.grad(loss)(batch), expected, 1e-10)
+    assert_close(qb.jit(qb.grad(loss))(batch), expected, 1e-10)
+
 def _gram(x):
     """`x^T x` over the last two axes of a rank-3 traced array."""
     return x.transpose([0, 2, 1]) @ x

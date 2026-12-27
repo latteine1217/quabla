@@ -2,7 +2,9 @@
 
 mod support;
 
-use quabla_core::tensor_ir::{CudaBackend, DynamicTensor, TensorIr, TensorNodeId};
+use quabla_core::tensor_ir::{
+    CudaBackend, DynamicTensor, TensorComparison, TensorIr, TensorNodeId,
+};
 use std::collections::BTreeMap;
 
 // Rows are built incrementally, including the diagonal absent from prior rows.
@@ -36,6 +38,28 @@ fn reference(graph: &mut TensorIr, input: TensorNodeId, n: usize) -> Result<Tens
             entries.push(value);
         }
         rows.push(entries);
+    }
+    // JAX's failure rule, as the compact op: a pivot that is not positive
+    // makes the lower triangle NaN, in the factor and in its derivatives.
+    // Each lower entry `l` becomes `where(ok, l, l + l * c)` with the constant
+    // `c = where(ok, 0, NaN)`; a matrix that factors keeps the value and
+    // derivatives of `l`. NaN is `0 / 0`, as in the compact op's expansion.
+    let zero = graph.scalar_constant(0.0);
+    let mut positive = graph.compare(rows[0][0], zero, TensorComparison::Greater)?;
+    for index in 1..n {
+        let pivot = graph.compare(rows[index][index], zero, TensorComparison::Greater)?;
+        positive = graph.logical_and(positive, pivot)?;
+    }
+    let nan = graph.div(zero, zero)?;
+    let coefficient = graph.where_select(positive, zero, nan)?;
+    let coefficient = graph.stop_gradient(coefficient)?;
+    for row in 0..n {
+        for column in 0..=row {
+            let entry = rows[row][column];
+            let scaled = graph.mul(entry, coefficient)?;
+            let failed = graph.add(entry, scaled)?;
+            rows[row][column] = graph.where_select(positive, entry, failed)?;
+        }
     }
     let mut output = Vec::new();
     for row in rows {
