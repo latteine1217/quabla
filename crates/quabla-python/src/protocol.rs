@@ -4,13 +4,17 @@
 //!
 //! `%`, `//`, and `round(x, ndigits)` call the functions of
 //! `quabla._ops`, so eager and traced operands, weak Python scalars, and the
-//! derivatives follow the same definitions as `quabla.mod`.
+//! derivatives follow the same definitions as `quabla.mod`; `@` with a
+//! vector operand calls `quabla.matmul` in the same way. Pickling and
+//! copying go through `quabla._io`.
 
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyIterator, PyList};
 
-use crate::tensor::PyTensor;
+use crate::errors::tracer_error;
+use crate::operand::is_array;
+use crate::tensor::{EagerOrTraced, PyTensor};
 use crate::tensor_trace::TraceTensor;
 
 /// `len(x)`: the extent of the leading axis, as NumPy reports it.
@@ -125,4 +129,56 @@ pub(crate) fn numpy_reduction_keywords(
         ));
     }
     Ok(())
+}
+
+/// `lhs @ rhs` for the `@` operators of `Tensor` and `TraceTensor`, where
+/// `reflected` marks `__rmatmul__`. The other operand returns
+/// `NotImplemented` unless it is an array. When either operand has rank 1,
+/// the product is `quabla.matmul(lhs, rhs)`, so `@` follows NumPy's vector
+/// rules exactly as `quabla.matmul` does, in value, gradient, and errors;
+/// otherwise `direct` computes the matrix product.
+pub(crate) fn matmul_operator(
+    lhs: &Bound<'_, PyAny>,
+    rhs: &Bound<'_, PyAny>,
+    reflected: bool,
+    direct: impl FnOnce() -> PyResult<EagerOrTraced>,
+) -> PyResult<EagerOrTraced> {
+    let other = if reflected { lhs } else { rhs };
+    if !is_array(other) {
+        return Ok(EagerOrTraced::NotImplemented(other.py().NotImplemented()));
+    }
+    let rank = |value: &Bound<'_, PyAny>| value.getattr("shape")?.len();
+    if rank(lhs)? != 1 && rank(rhs)? != 1 {
+        return direct();
+    }
+    let product = lhs
+        .py()
+        .import("quabla")?
+        .call_method1("matmul", (lhs, rhs))?;
+    Ok(EagerOrTraced::Python(product.unbind()))
+}
+
+/// `Tensor.__reduce__`, which `pickle`, `copy.copy`, and `copy.deepcopy`
+/// use: `quabla._io._reduce_tensor` stores the host data, shape, dtype, and
+/// weak type in the array layout of `quabla.save`, and the pickle loads as
+/// a CPU tensor. Every `Tensor` is a host array (CUDA and MLX programs
+/// return host tensors), so pickling never reads a device; JAX likewise
+/// pickles an array through its host copy.
+pub(crate) fn reduce_tensor<'py>(tensor: &Bound<'py, PyTensor>) -> PyResult<Bound<'py, PyAny>> {
+    let weak = tensor.borrow().is_weak();
+    tensor
+        .py()
+        .import("quabla._io")?
+        .call_method1("_reduce_tensor", (tensor, weak))
+}
+
+/// The `TracerError` of pickling or copying a `TraceTensor`, which has no
+/// data; JAX raises for a tracer in the same place.
+pub(crate) fn traced_reduce_error(py: Python<'_>) -> PyErr {
+    tracer_error(
+        py,
+        "a TraceTensor cannot be pickled or copied: it is a symbolic value inside a \
+         transform (quabla.jit, grad, vmap, ...) and has no data; return it from the \
+         transformed function and pickle the result",
+    )
 }

@@ -25,11 +25,9 @@ use crate::errors::{
     concrete_value_error, foreign_region_error, foreign_tracer_error, tracer_error,
     unsupported_operation_error,
 };
+use crate::index::{parse_axis_indices, parse_index_plan, parse_reshape_args, TensorIndex};
 use crate::operand::{array_operand_error, is_array, modulo_error, operand_error, Operand};
-use crate::tensor::bool_operation_error;
-use crate::tensor::{
-    parse_axis_indices, parse_index_plan, parse_reshape_args, EagerOrTraced, PyTensor, TensorIndex,
-};
+use crate::tensor::{bool_operation_error, EagerOrTraced, PyTensor};
 
 /// One traced input declaration: `(name, shape)` for `float64`, or
 /// `(name, shape, dtype)` with a `quabla.float32`/`quabla.float64` object.
@@ -2891,6 +2889,11 @@ impl TraceTensor {
         Err(concrete_value_error(py, "item()"))
     }
 
+    /// Raises `TracerError`, as JAX raises for a tracer.
+    fn __reduce__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Err(crate::protocol::traced_reduce_error(py))
+    }
+
     #[getter]
     fn node_id(&self) -> TensorNodeId {
         self.node_id
@@ -3093,11 +3096,9 @@ impl TraceTensor {
             .map_err(PyValueError::new_err)
     }
 
-    fn __matmul__(&self, rhs: &Bound<'_, PyAny>) -> PyResult<EagerOrTraced> {
-        if !is_array(rhs) {
-            return Ok(EagerOrTraced::NotImplemented(rhs.py().NotImplemented()));
-        }
-        self.matmul(rhs).map(EagerOrTraced::Traced)
+    fn __matmul__(slf: &Bound<'_, Self>, rhs: &Bound<'_, PyAny>) -> PyResult<EagerOrTraced> {
+        let direct = || slf.borrow().matmul(rhs).map(EagerOrTraced::Traced);
+        crate::protocol::matmul_operator(slf.as_any(), rhs, false, direct)
     }
 
     fn matmul(&self, rhs: &Bound<'_, PyAny>) -> PyResult<Self> {
@@ -3107,14 +3108,13 @@ impl TraceTensor {
 
     /// `a @ x` for an operand `a` whose `__matmul__` declined the tracer,
     /// such as a `TensorView`, which is captured as a constant.
-    fn __rmatmul__(&self, lhs: &Bound<'_, PyAny>) -> PyResult<EagerOrTraced> {
-        if !is_array(lhs) {
-            return Ok(EagerOrTraced::NotImplemented(lhs.py().NotImplemented()));
-        }
-        let lhs = self.array_operand(lhs, "matmul")?;
-        lhs.matmul_tensor(self)
-            .map(EagerOrTraced::Traced)
-            .map_err(PyValueError::new_err)
+    fn __rmatmul__(slf: &Bound<'_, Self>, lhs: &Bound<'_, PyAny>) -> PyResult<EagerOrTraced> {
+        crate::protocol::matmul_operator(lhs, slf.as_any(), true, || {
+            let this = slf.borrow();
+            let lhs = this.array_operand(lhs, "matmul")?;
+            let product = lhs.matmul_tensor(&this).map_err(PyValueError::new_err)?;
+            Ok(EagerOrTraced::Traced(product))
+        })
     }
 
     fn solve(&self, rhs: &Bound<'_, PyAny>) -> PyResult<Self> {

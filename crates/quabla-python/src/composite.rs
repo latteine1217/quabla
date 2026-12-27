@@ -168,25 +168,37 @@ pub(crate) fn relu<T: Primitives>(x: &T) -> Result<T, String> {
     nan_or(x, x.compare_scalar(0.0, TensorComparison::Greater)?)?.select(x, &x.scalar(0.0)?)
 }
 
-/// `where(x > 0, x, 0 - x)`: zero takes the `0 - x` branch, which gives
-/// `+0` for both signed zeros.
+/// `where(x >= 0, x + 0, 0 - x)`, with JAX's derivative: `+1` where
+/// `x >= 0` (both signed zeros included) and `-1` elsewhere, NaN included.
+/// Adding `+0` maps `-0` to `+0`, so both zeros give `+0`.
 pub(crate) fn abs<T: Primitives>(x: &T) -> Result<T, String> {
     x.ensure_not_bool("abs")?;
+    x.compare_scalar(0.0, TensorComparison::GreaterEqual)?
+        .select(
+            &x.scalar_binary(0.0, "add")?,
+            &x.scalar_left_binary(0.0, "sub")?,
+        )
+}
+
+/// `|x|` as `where(x > 0, x, 0 - x)`, whose derivative is `-1` at both
+/// zeros, unlike [`abs`]. [`sigmoid`] and [`softplus`] need that branch at
+/// zero, where it gives their exact derivatives `1/4` and `1/2`.
+fn abs_negative_at_zero<T: Primitives>(x: &T) -> Result<T, String> {
     x.scalar_binary(0.0, "greater")?
         .select(x, &x.scalar_left_binary(0.0, "sub")?)
 }
 
-/// `exp(-|x|)`, which never overflows. `abs` takes its `0 - x` branch at
-/// zero, so the derivative there is that of `exp(x)`.
+/// `exp(-|x|)`, which never overflows. Zero takes the `0 - x` branch of
+/// [`abs_negative_at_zero`], so the derivative there is that of `exp(x)`.
 fn exp_negative_abs<T: Primitives>(x: &T) -> Result<T, String> {
-    abs(x)?.scalar_binary(-1.0, "mul")?.exp()
+    abs_negative_at_zero(x)?.scalar_binary(-1.0, "mul")?.exp()
 }
 
 /// `where(x > 0, 1 / (1 + z), z / (1 + z))` with `z = exp(-|x|)`. Both
 /// branches stay finite for every finite `x`, so the unselected branch
 /// cannot form `0 * inf` in the gradient (the textbook `1 / (1 + exp(-x))`
 /// overflows `exp` for large negative `x`). Zero takes the `z / (1 + z)`
-/// branch, which matches the branch `abs` takes.
+/// branch, which matches the branch [`exp_negative_abs`] takes.
 pub(crate) fn sigmoid<T: Primitives>(x: &T) -> Result<T, String> {
     x.ensure_not_bool("sigmoid")?;
     let decay = exp_negative_abs(x)?;
@@ -199,7 +211,8 @@ pub(crate) fn sigmoid<T: Primitives>(x: &T) -> Result<T, String> {
 
 /// `relu(x) + log1p(exp(-|x|))`; `log1p` keeps the correction accurate
 /// where `exp(-|x|)` is below the dtype epsilon. `relu`'s zero derivative
-/// at 0 and the `-1` that `abs` takes there sum to `sigmoid(0) = 1/2`.
+/// at 0 and the `-1` that [`abs_negative_at_zero`] takes there sum to
+/// `sigmoid(0) = 1/2`.
 pub(crate) fn softplus<T: Primitives>(x: &T) -> Result<T, String> {
     x.ensure_not_bool("softplus")?;
     let linear = relu(x)?;

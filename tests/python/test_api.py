@@ -4322,6 +4322,14 @@ def test_indexing_supports_none_ellipsis_and_strides():
     assert_raises(ValueError, x.__getitem__, slice(2, 1))
     assert_raises(TypeError, x.__getitem__, "a")
     assert_raises(IndexError, qb.jit(lambda t: t[..., 0, ...]), x)
+    # An out-of-range integer raises IndexError, as in NumPy, even beside an
+    # empty slice, which is checked only after every integer.
+    z = qb.zeros((3, 3))
+    for key in [(slice(0, 0), 10), (10, slice(0, 0)), (slice(0, 0), -4)]:
+        assert_raises(IndexError, z.__getitem__, key, match="out of bounds")
+        assert_raises(IndexError, qb.jit(lambda t, key=key: t[key]), z)
+    assert_raises(ValueError, z.__getitem__, (slice(0, 0), 2), match="empty slices")
+    assert_raises(TypeError, z.__getitem__, (slice(0, 0), "a"))
 
 
 def test_squeeze_expand_dims_split_and_meshgrid():
@@ -4407,6 +4415,75 @@ def test_matmul_follows_numpy_rules_for_vectors():
     assert gm.tolist() == [[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]]
     assert_tensor(qb.vmap(qb.matmul, in_axes=(0, None))(m, v), [8.0, 26.0], qb.float64)
     assert_raises(ValueError, qb.matmul, v, qb.ones([2]))
+
+
+def test_matmul_operator_with_vectors_is_quabla_matmul():
+    # `@` with a rank-1 operand follows NumPy and JAX, exactly as
+    # `quabla.matmul`; it used to raise ValueError.
+    v, w = qb.array([1.0, 2.0, 3.0]), qb.array([4.0, -1.0, 0.5])
+    m = qb.arange(6.0).reshape(2, 3)
+    stack = qb.arange(24.0).reshape(2, 3, 4)
+    pairs = [(v, w), (m, v), (qb.array([1.0, -1.0]), m), (v, stack), (stack, qb.ones([4]))]
+    pairs.append((v.astype(qb.float32), w.astype(qb.float32)))
+
+    def product(a, b):
+        return a @ b
+
+    def summed(function):
+        return qb.grad(lambda a, b: function(a, b).sum(), argnums=(0, 1))
+
+    for a, b in pairs:
+        expected = qb.matmul(a, b)
+        for got in (a @ b, qb.jit(product)(a, b)):
+            assert_tensor(got, expected.tolist(), expected.dtype)
+            assert got.shape == expected.shape
+        for function in (summed(product), qb.jit(summed(product))):
+            got = function(a, b)
+            want = summed(qb.matmul)(a, b)
+            assert [g.tolist() for g in got] == [g.tolist() for g in want], (a.shape, b.shape)
+    if np is not None:
+        assert (v @ w).item() == float(np.array(v.tolist()) @ np.array(w.tolist()))
+    # An eager operand on either side of a tracer, a view on the left (which
+    # reaches `Tensor.__rmatmul__`), and vmap.
+    assert_tensor(qb.jit(lambda t: v @ t)(w), 3.5, qb.float64)
+    assert_tensor(qb.jit(lambda t: t @ v)(m), [8.0, 26.0], qb.float64)
+    assert_tensor(qb.jit(lambda t: m @ t)(v), [8.0, 26.0], qb.float64)
+    assert_tensor(v.slice(0, 0, 3) @ w, 3.5, qb.float64)
+    assert_tensor(qb.jit(lambda t: v.slice(0, 0, 3) @ t)(w), 3.5, qb.float64)
+    assert_tensor(qb.vmap(lambda row: row @ v)(m), [8.0, 26.0], qb.float64)
+    assert_tensor(qb.vmap(lambda row: v @ row)(m), [8.0, 26.0], qb.float64)
+    # Mismatched lengths raise the error of `quabla.matmul`.
+    message = str(assert_raises(ValueError, qb.matmul, v, qb.ones([2])))
+    assert_raises(ValueError, lambda: v @ qb.ones([2]), match=message)
+    assert_raises(ValueError, qb.jit(product), v, qb.ones([2]), match=message)
+
+
+def test_abs_derivative_is_one_at_both_zeros_like_jax():
+    # JAX differentiates |x| as `x >= 0 ? 1 : -1`, so the derivative is +1
+    # at +0 and at -0 (quabla used to give -1 there) and -1 at NaN; both
+    # zeros still map to +0.
+    expected = [1.0, 1.0, 1.0, -1.0, -1.0]
+    for dtype in (qb.float32, qb.float64):
+        points = qb.array([0.0, -0.0, 2.0, -3.0, math.nan], dtype=dtype)
+        gradient = qb.grad(lambda x: qb.abs(x).sum())
+        for function in (gradient, qb.jit(gradient), qb.vmap(qb.grad(qb.abs))):
+            assert_tensor(function(points), expected, dtype)
+        assert_tensor(qb.jit(qb.vmap(qb.grad(qb.abs)))(points), expected, dtype)
+        for zero in (0.0, -0.0):
+            x = qb.array(zero, dtype=dtype)
+            for function in (qb.abs, abs, lambda t: t.abs()):
+                assert qb.grad(function)(x).item() == 1.0, (dtype, zero)
+                assert qb.jit(qb.grad(function))(x).item() == 1.0, (dtype, zero)
+        assert float_bits(qb.abs(points).tolist()[:4]) == float_bits([0.0, 0.0, 2.0, 3.0])
+        assert math.isnan(qb.abs(qb.array(math.nan, dtype=dtype)).item())
+        nan = qb.array(math.nan, dtype=dtype)
+        assert qb.grad(qb.abs)(nan).item() == -1.0
+        assert qb.jit(qb.grad(qb.abs))(nan).item() == -1.0
+    # sigmoid and softplus, which are built on exp(-|x|), keep their exact
+    # derivatives at zero.
+    assert qb.grad(qb.sigmoid)(qb.array(0.0)).item() == 0.25
+    assert qb.grad(qb.softplus)(qb.array(0.0)).item() == 0.5
+    assert qb.grad(qb.grad(qb.abs))(qb.array(0.0)).item() == 0.0
 
 
 def test_prod_is_exact_with_zeros_and_differentiates_without_division():

@@ -22,6 +22,14 @@ From 1.0 the public Python API follows
   operation's evaluation order changes; such changes are listed in the
   CHANGELOG.
 
+Where quabla's behaviour is ambiguous, it follows JAX (with
+`jax_enable_x64`) and NumPy. It deviates only for a clear reason that the
+other design serves the project better in the long term. When JAX and NumPy
+disagree, or quabla deviates from them, the decision and its reason are
+recorded in the reference semantics decision record of
+[docs/jax_like_roadmap.md](docs/jax_like_roadmap.md); check ambiguous
+behaviour by running both references rather than from memory.
+
 v1.0 removed the v0.1 names that the v0.2 API design
 ([docs/api_v0_2_design.md](docs/api_v0_2_design.md), decision D14 and
 section 5) had deprecated, together with `quabla.legacy`.

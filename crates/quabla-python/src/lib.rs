@@ -11,6 +11,7 @@ mod compiler;
 mod composite;
 mod dtype;
 mod errors;
+mod index;
 mod interop;
 mod operand;
 mod protocol;
