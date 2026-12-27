@@ -22,3 +22,8 @@ __pycache__/
 # Local developer artefacts that are not part of the project.
 /uv.lock
 /target-*/
+
+# Claude Code: personal settings and session worktrees. The shared hooks in
+# .claude/settings.json and .claude/hooks/ are tracked.
+/.claude/settings.local.json
+/.claude/worktrees/

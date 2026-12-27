@@ -55,8 +55,19 @@ cargo deny check           # dependency audit (deny.toml); cargo install cargo-d
 
 maturin develop --release              # add --features mlx or --features cuda
 tests/python/run_suites.sh python        # every tests/python/test_*.py
-actionlint .github/workflows/*.yml     # when a workflow changes
+actionlint                             # when a workflow changes (.yml, .yaml)
 ```
+
+The repository ships [Claude Code](https://code.claude.com/docs/en/hooks)
+hooks in `.claude/settings.json`. When a session ends a turn with code
+changes, `.claude/hooks/check.sh` runs the gates above that cover the changed
+files against a `.venv` holding maturin, and sends a failure back to the
+session; after each edit, `.claude/hooks/post-edit.sh` formats the edited Rust
+file (not the modules it declares) and lints an edited Python or workflow
+file. The hooks skip the GPU suites, the MLX Rust tests, the CUDA clippy
+check, and `cargo deny`; run those by hand when a change needs them. To turn
+the hooks off for your clone, set `"disableAllHooks": true` in
+`.claude/settings.local.json`, which git ignores.
 
 The `quabla` package is a mixed Rust/Python project: the pure-Python
 package lives in `python/quabla/`, and the compiled extension is its
