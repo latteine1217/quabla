@@ -58,9 +58,12 @@ pub(super) fn evaluate(
         ad_source(n, kind)
     } else {
         let entry = "float reduced=input[row*n+col];for(ulong k=0;k<col;++k){float product=out[row*n+k]*out[col*n+k];reduced=reduced-product;}out[row*n+col]=row==col?metal::precise::sqrt(reduced):reduced/out[col*n+col];";
+        // A pivot that is not positive (or NaN) fails the factorization: as
+        // JAX's `potrf` lowering, the whole lower triangle becomes NaN. Every
+        // thread reads the finished diagonal before any thread overwrites it.
         (
             format!(
-                "const ulong n={n};\nfor(ulong i=tid;i<n*n;i+=T)out[i]=0.0f;\n{BARRIER}\nfor(ulong col=0;col<n;++col){{{}}}",
+                "const ulong n={n};\nfor(ulong i=tid;i<n*n;i+=T)out[i]=0.0f;\n{BARRIER}\nfor(ulong col=0;col<n;++col){{{}}}\nbool failed=false;for(ulong k=0;k<n;++k)failed=failed||!(out[k*n+k]>0.0f);\n{BARRIER}\nif(failed)for(ulong i=tid;i<n*n;i+=T)if(i/n>=i%n)out[i]=NAN;",
                 column_sweep(entry)
             ),
             String::new(),
@@ -336,6 +339,10 @@ fn ad_source(n: usize, kind: CholeskyAdKind) -> (String, String) {
         // the sequential descending row-major traversal.
         source.push_str(&format!("threadgroup Jet diagonal_reduced;\nfor(ulong c=n;c>0;--c){{ulong j=c-1,diagonal=j*n+j;\nfor(ulong r=j+1+tid;r<n;r+=T){{ulong i=r*n+j;Jet upstream=cotangents[i];Jet reduced=divide(upstream,values[diagonal]);Jet contribution=neg(mul(reduced,divide(residuals[i],values[diagonal])));out[i]=reduced.{lane};for(ulong k=j;k>0;--k){{ulong inner=k-1,left=r*n+inner,right=j*n+inner;Jet product=neg(reduced);cotangents[left]=add(cotangents[left],mul(product,values[right]));}}cotangents[i]=reduced;residuals[i]=contribution;}}\n{BARRIER}\nfor(ulong t=tid;t<=j;t+=T){{if(t<j){{ulong right=j*n+t;Jet accumulated=cotangents[right];for(ulong r=n-1;r>j;--r){{Jet product=neg(cotangents[r*n+j]);accumulated=add(accumulated,mul(product,values[r*n+t]));}}cotangents[right]=accumulated;}}else{{Jet accumulated=cotangents[diagonal];for(ulong r=n-1;r>j;--r)accumulated=add(accumulated,residuals[r*n+j]);cotangents[diagonal]=accumulated;}}}}\n{BARRIER}\nif(tid==0){{Jet reduced=mul(cotangents[diagonal],root(residuals[diagonal],1));out[diagonal]=reduced.{lane};diagonal_reduced=reduced;}}\nthreadgroup_barrier(metal::mem_flags::mem_threadgroup);\nfor(ulong k=tid;k<j;k+=T){{ulong left=j*n+k;Jet product=neg(diagonal_reduced);cotangents[left]=add(cotangents[left],mul(product,values[left]));cotangents[left]=add(cotangents[left],mul(product,values[left]));}}\n{BARRIER}\n}}\n"));
     }
+    // The primal's failure rule (see `fail_to_nan`): a failed factor makes the
+    // lower triangle of every derivative NaN, as JAX. Every sweep above ends
+    // with a barrier, so the factor jets and the outputs are complete here.
+    source.push_str("bool failed=false;for(ulong k=0;k<n;++k)failed=failed||!(values[k*n+k].v>0.0f);\nif(failed)for(ulong i=tid;i<count;i+=T)if(i/n>=i%n)out[i]=NAN;\n");
     (source, header)
 }
 

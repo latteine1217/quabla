@@ -24,9 +24,10 @@ against each other as in NumPy.
   diagonal of `R` non-negative; `a` may be any `[..., m, n]`.
 - `svd(a, full_matrices=False, compute_uv=True)`: `a = U diag(S) Vh` by
   one-sided Jacobi rotations, singular values descending.
-- `lstsq(a, b)`: the least-squares solution of `a @ x ~= b` for a tall `a`
-  of full column rank (the minimum-norm solution for a wide `a` of full row
-  rank), from `qr`.
+- `lstsq(a, b)`: the minimum-norm least-squares solution of `a @ x ~= b`,
+  from `qr` for a matrix of full rank and from `svd` for a rank-deficient
+  one, with the `rcond=None` cutoff of NumPy and JAX (see `lstsq` for where
+  the two differ).
 - `norm(x, ord=None, axis=None, keepdims=False)`: vector and matrix norms
   as NumPy, scaled so that float32 does not overflow.
 - `matrix_power(a, n)`: by repeated squaring; a negative `n` uses `inv`.
@@ -233,7 +234,14 @@ def solve_triangular(
 
 def cholesky(a: ArrayLike) -> Array:
     """The lower Cholesky factor `L` (`a = L @ L^T`) of each symmetric
-    positive-definite matrix of the leading axes."""
+    positive-definite matrix of the leading axes.
+
+    Eagerly, an asymmetric or non-positive-definite matrix raises
+    `ValueError`. Under `jit` and on devices only the lower triangle is
+    read, and a matrix whose factorization meets a pivot that is not
+    positive gives NaN on and below the diagonal and 0 above it, as JAX, in
+    the factor and in its derivatives (JVP and gradient); the other
+    matrices of a batch keep theirs."""
     return _square(a, "cholesky").cholesky()
 
 
@@ -353,9 +361,9 @@ def svd(
     the singular values are distinct. The derivatives of `U` and `Vh`
     follow JAX: they are exact for distinct nonzero singular values; for
     repeated ones the vectors are not unique and the rule masks the infinite
-    `1 / (s_j^2 - s_i^2)` terms to zero, giving finite values that are not
-    derivatives, and a zero singular value of a non-square `a` makes them
-    infinite or NaN. The extra columns of `full_matrices=True` have no
+    `1 / (s_j^2 - s_i^2)` terms to zero, and for a singular value that is
+    exactly zero it masks the `1 / s` terms of a non-square `a` to zero (JAX's
+    `s_inv`), giving finite values that are not derivatives. The extra columns of `full_matrices=True` have no
     derivative unless `a` is square."""
     a = _matrix(a, "svd")
     s = a._linalg("svd_s")
@@ -378,23 +386,40 @@ def lstsq(
 def lstsq(
     a: ArrayLike, b: ArrayLike, return_residuals: bool = False
 ) -> Array | LstsqResult:
-    """The least-squares solution `x` of `a @ x ~= b` for every matrix of the
-    leading axes, from `qr` (leading batch axes broadcast as in `solve`).
+    """The least-squares solution `x` of `a @ x ~= b` of minimum norm for
+    every matrix of the leading axes (leading batch axes broadcast as in
+    `solve`), as NumPy's and JAX's `lstsq` with `rcond=None`.
 
-    For a tall or square `a` (`[..., m, n]`, `m >= n`) of full column rank,
-    `x = solve_triangular(R, Q^T b)` minimizes `||a x - b||`; for a wide `a`
-    of full row rank, `x = Q solve_triangular(R, b, trans=1)` from `qr(a^T)`
-    is the solution of minimum norm. `b` is `[..., m, k]`, or a vector `[m]`
-    (rank one), giving `x` of shape `[..., n, k]` or `[n]`. Unlike NumPy's
-    SVD-based `lstsq`, a rank-deficient `a` is not supported: `R` is then
-    singular and the solution is non-finite or meaningless, without an
-    error; use `svd` to handle one.
+    `b` is `[..., m, k]`, or a vector `[m]` (rank one), giving `x` of shape
+    `[..., n, k]` or `[n]`. Each matrix `a` (`[..., m, n]`) is classified by
+    its singular values `s`: it has full rank when `min(s)` exceeds the
+    cutoff `max(m, n) * eps(dtype) * max(s)`. Where NumPy and JAX differ,
+    `float32` uses the `float32` eps, as JAX (NumPy computes in double and
+    uses the `float64` eps), and a singular value equal to the cutoff counts
+    as zero, as NumPy (JAX keeps it). A tall or square `a` of full rank is
+    solved from `qr` as `x = solve_triangular(R, Q^T b)`, a wide one from
+    `qr(a^T)` as `x = Q solve_triangular(R, b, trans=1)`. A rank-deficient
+    `a` takes the
+    minimum-norm solution `V diag(1/s) U^T b` from `svd`, with the singular
+    values at or below the cutoff treated as zero. Under `jit` both are
+    evaluated and the result is selected per matrix; eagerly the singular
+    vectors are computed only when some matrix is rank-deficient. The values
+    are the same either way.
 
     With `return_residuals`, returns `LstsqResult(solution, residuals)`, the
     residuals being the squared norms `sum((b - a @ x)**2)` of each column
     (`[..., k]`, or a scalar for a vector `b`), formed from the residual
-    itself rather than by cancellation. Derivatives come from those of `qr`
-    and the triangular solves."""
+    itself rather than by cancellation. Unlike NumPy, which returns an empty
+    array unless `a` is tall of full rank, they are returned for every
+    matrix: about zero for a wide `a` of full rank, and the residual of the
+    minimum-norm solution for a rank-deficient one.
+
+    Derivatives at a full-rank `a` come from those of `qr` and the
+    triangular solves; at a rank-deficient `a`, from those of `svd`, as in
+    JAX (a perturbation can raise the rank, so the solution is not
+    differentiable there in the usual sense). The `qr` of a rank-deficient
+    matrix factors a rectangular identity instead, so its derivative stays
+    finite and the other matrices of a batch keep theirs."""
     a = _matrix(a, "lstsq")
     b = _array(b)
     vector = len(b.shape) == 1
@@ -410,12 +435,29 @@ def lstsq(
     batch = _broadcast_batch(tuple(a.shape[:-2]), tuple(b.shape[:-2]))
     a, b = _to_batch(a, batch), _to_batch(b, batch)
     m, n = a.shape[-2], a.shape[-1]
+    # The `rcond=None` cutoff on the singular values decides the rank.
+    s = svd(a, compute_uv=False)
+    kept = s > s[..., :1] * (max(m, n) * (2.0**-23 if a.dtype == float32 else 2.0**-52))
+    full_rank = kept[..., -1:].reshape(list(batch) + [1, 1])
+    # The `qr` solution. A rank-deficient matrix is replaced by a rectangular
+    # identity before `qr`: its singular `R` would make the triangular solve
+    # (eagerly) and the `qr` derivative raise even though the result is
+    # replaced below, failing the whole batch.
+    factored = where(full_rank, a, eye(m, n, dtype=a.dtype))
     if m >= n:
-        q, r = qr(a)
+        q, r = qr(factored)
         x = solve_triangular(r, _matrix_transpose(q) @ b)
     else:
-        q, r = qr(_matrix_transpose(a))
+        q, r = qr(_matrix_transpose(factored))
         x = q @ solve_triangular(r, b, trans=1)
+    # The minimum-norm solution `V diag(1/s) U^T b`, as `pinv`. A concrete
+    # `a` of full rank throughout skips the singular vectors, the costly
+    # part; the values are the same either way.
+    if not (isinstance(a, Tensor) and full_rank.all().item()):
+        u, _, vh = svd(a)
+        inverse = where(kept, 1.0 / where(kept, s, 1.0), 0.0)
+        projected = inverse.reshape(list(inverse.shape) + [1]) * (_matrix_transpose(u) @ b)
+        x = where(full_rank, x, _matrix_transpose(vh) @ projected)
     solution = _restore_vector(x, vector)
     if not return_residuals:
         return solution
@@ -580,8 +622,8 @@ def pinv(a: ArrayLike, rtol: float | None = None) -> Array:
     `rtol * max(s)` treated as zero. `rtol=None` means
     `max(m, n) * eps(dtype)`, NumPy's `rtol=None` cutoff (NumPy's legacy
     `rcond` default is a fixed 1e-15, JAX uses ten times this). Derivatives
-    come from those of `svd`: exact for distinct nonzero singular values,
-    infinite or NaN for a rank-deficient non-square `a` (see `svd`). CPU
+    come from those of `svd`: exact for distinct nonzero singular values
+    (see `svd` for the others). CPU
     and CUDA only."""
     a = _matrix(a, "pinv")
     m, n = a.shape[-2], a.shape[-1]

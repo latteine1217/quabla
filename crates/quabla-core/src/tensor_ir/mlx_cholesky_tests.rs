@@ -200,6 +200,54 @@ fn native_metal_cholesky_keeps_exceptional_values_and_batches() {
     }
 }
 
+#[test]
+fn native_metal_cholesky_failed_pivot_returns_nan_lower_triangle_per_matrix() {
+    let _guard = mlx_execution_guard();
+    let stream = StreamOrDevice::gpu();
+    // A positive-definite matrix, then `[[1, 2], [2, 1]]`, whose second pivot
+    // is negative: JAX returns `[[nan, 0], [nan, nan]]` for it.
+    let batched = Array::from_slice(&[4.0f32, 2.0, 2.0, 5.0, 1.0, 2.0, 2.0, 1.0], &[2, 2, 2]);
+    let actual = cholesky_backend::evaluate(&[&batched], &[2, 2, 2], None, &stream).unwrap();
+    transforms::eval([&actual]).unwrap();
+    let values = actual.as_slice::<f32>();
+    assert_eq!(&values[..4], &[2.0, 0.0, 1.0, 2.0]);
+    assert!(values[4].is_nan() && values[6].is_nan() && values[7].is_nan());
+    assert_eq!(values[5].to_bits(), 0.0f32.to_bits());
+    // Every derivative kernel applies the same rule to the failed matrix.
+    for kind in [
+        CholeskyAdKind::Jvp,
+        CholeskyAdKind::Vjp,
+        CholeskyAdKind::Mixed,
+        CholeskyAdKind::VjpJvp,
+    ] {
+        let count = if matches!(kind, CholeskyAdKind::Jvp | CholeskyAdKind::Vjp) {
+            2
+        } else {
+            4
+        };
+        let mut inputs = vec![batched.clone()];
+        inputs.extend((1..count).map(|_| Array::from_slice(&[0.25f32; 8], &[2, 2, 2])));
+        let actual = cholesky_backend::evaluate(
+            &inputs.iter().collect::<Vec<_>>(),
+            &[2, 2, 2],
+            Some(kind),
+            &stream,
+        )
+        .unwrap();
+        transforms::eval([&actual]).unwrap();
+        let values = actual.as_slice::<f32>();
+        assert!(
+            values[..4].iter().all(|value| value.is_finite()),
+            "{kind:?} {values:?}"
+        );
+        assert!(
+            values[4].is_nan() && values[6].is_nan() && values[7].is_nan(),
+            "{kind:?}"
+        );
+        assert_eq!(values[5].to_bits(), 0.0f32.to_bits(), "{kind:?}");
+    }
+}
+
 // Includes graph construction, execution, and host result export. The allocator
 // metric is the absolute active Metal-array peak, excluding its reusable cache.
 #[test]

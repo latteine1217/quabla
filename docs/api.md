@@ -872,7 +872,12 @@ is written with `solve`, `matmul`, and the decompositions themselves:
 - `solve_triangular(a, b, trans=0, lower=False)` reads one triangle of `a`;
   `trans=1` (or `"T"`) solves `a^T x = b`. `cholesky(a)` returns the lower
   factor, and `cho_solve(c, b, lower=True)` solves `a x = b` from a Cholesky
-  factor with two triangular solves.
+  factor with two triangular solves. Eagerly, `cholesky` raises `ValueError`
+  for an asymmetric or non-positive-definite matrix. Under `jit` and on
+  devices it reads only the lower triangle, and a matrix whose factorization
+  meets a pivot that is not positive (or NaN) gives JAX's result: NaN on and
+  below the diagonal and 0 above it, in the factor and in its derivatives
+  (JVP and gradient), while the other matrices of a batch keep theirs.
 - `slogdet(a)` returns `SlogdetResult(sign, logabsdet)` from the LU factor:
   `log|det|` is a sum of `log|u_ii|`, so it does not overflow where `det`
   does. An exactly singular matrix gives `(0, -inf)` and a non-finite one
@@ -929,17 +934,28 @@ is written with `solve`, `matmul`, and the decompositions themselves:
   finite but not derivatives (the vectors are not unique), and a zero
   singular value of a non-square `a` makes them infinite or NaN. The
   complements of the full form have no derivative unless `a` is square.
-- `lstsq(a, b, return_residuals=False)` solves `a x ~= b` from `qr`: for a
-  tall or square `a` of full column rank, the least-squares solution
-  `solve_triangular(R, Q^T b)`; for a wide `a` of full row rank, the
-  minimum-norm solution `Q solve_triangular(R, b, trans=1)` from `qr(a^T)`.
-  Shapes and broadcasting follow `solve` (`b` `[..., m, k]` or a vector
-  `[m]`). With `return_residuals`, it returns `LstsqResult(solution,
-  residuals)`, the residuals being `sum((b - a x)**2)` per column, formed
-  from the residual itself. Unlike NumPy's SVD-based `lstsq`, a
-  rank-deficient `a` is not supported: `R` is singular and the result is
-  non-finite or meaningless, without an error. Derivatives come from those
-  of `qr` and the triangular solves.
+- `lstsq(a, b, return_residuals=False)` returns the least-squares solution
+  of minimum norm of `a x ~= b`, as NumPy's and JAX's `lstsq` with
+  `rcond=None`. A matrix has full rank when its smallest singular value
+  exceeds `max(m, n) * eps(dtype) * max(s)`; `float32` uses the `float32`
+  eps, as JAX (NumPy computes in double with the `float64` eps), and a
+  singular value equal to the cutoff counts as zero, as NumPy (JAX keeps
+  it). A full-rank tall or square `a` is solved from `qr` as
+  `solve_triangular(R, Q^T b)`, a full-rank wide one as
+  `Q solve_triangular(R, b, trans=1)` from `qr(a^T)`; a rank-deficient `a`
+  takes `V diag(1/s) U^T b` from `svd` with the singular values at or below
+  the cutoff dropped. Under `jit` both are computed and selected per matrix
+  (the `qr` of a rank-deficient matrix factors a rectangular identity
+  instead); eagerly the singular vectors are computed only when some matrix
+  is rank-deficient. Shapes and broadcasting follow `solve` (`b`
+  `[..., m, k]` or a vector `[m]`). With `return_residuals`, it returns
+  `LstsqResult(solution, residuals)`, the residuals being
+  `sum((b - a x)**2)` per column, formed from the residual itself, for
+  every matrix (NumPy returns an empty array unless `a` is tall of full
+  rank). Derivatives at a full-rank `a` come from those of `qr` and the
+  triangular solves; at a rank-deficient `a` from those of `svd`, as JAX,
+  finite but not derivatives in the usual sense (a perturbation can raise
+  the rank).
 - `norm(x, ord=None, axis=None, keepdims=False)` follows NumPy: an int
   `axis` gives a vector norm, a pair of axes a matrix norm, and `axis=None`
   with `ord=None` the 2-norm of the flattened `x` (another `ord` then needs

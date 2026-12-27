@@ -8,7 +8,28 @@
 //! evaluator rounds the result to the node dtype once, so a `float32` input
 //! gets the `f64` answer correctly rounded rather than an `f32` recurrence.
 
-use super::{element_count, DynamicTensor};
+use super::{element_count, DynamicTensor, TensorComparison, TensorIr, TensorNodeId};
+
+impl TensorIr {
+    /// `x / s` for the `S^-1` terms of the SVD derivatives, `s` broadcasting
+    /// against `x`, with JAX's `s_inv` mask: a singular value that is exactly
+    /// zero contributes 0 instead of `x / 0`. A rank-deficient non-square
+    /// matrix then keeps finite derivatives (they are not derivatives in the
+    /// usual sense there), and a zero cotangent stays zero, so a discarded
+    /// branch such as `lstsq`'s cannot turn a gradient into NaN.
+    pub(super) fn divide_by_singular_values(
+        &mut self,
+        x: TensorNodeId,
+        s: TensorNodeId,
+    ) -> Result<TensorNodeId, String> {
+        let zero = self.scalar_constant(0.0);
+        let vanishing = self.compare(s, zero, TensorComparison::Equal)?;
+        let one = self.scalar_constant(1.0);
+        let safe = self.where_select(vanishing, one, s)?;
+        let quotient = self.div(x, safe)?;
+        self.where_select(vanishing, zero, quotient)
+    }
+}
 
 /// Which output of a dense decomposition a `Linalg` node computes. Each kind
 /// is a separate node so the IR keeps one output per node; CSE merges the

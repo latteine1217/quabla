@@ -397,6 +397,64 @@ fn compact_cholesky_internal_batches_match_independent_matrices() -> Result<(), 
     Ok(())
 }
 
+#[test]
+fn compact_cholesky_failed_pivot_returns_nan_lower_triangle_per_matrix() -> Result<(), String> {
+    // JAX's `potrf` result for a symmetric matrix that is not positive
+    // definite: NaN on and below the diagonal, 0 above it. The positive
+    // definite matrix of the batch keeps its exact factor.
+    for dtype in [TensorDType::F64, TensorDType::F32] {
+        let mut ir = TensorIr::new();
+        let input = ir.input_typed("matrix", vec![2, 2, 2], dtype)?;
+        let native = ir.cholesky(input)?;
+        let expanded = ir.expanded_cholesky(input)?;
+        let point = DynamicTensor::with_dtype(
+            vec![2, 2, 2],
+            vec![4.0, 2.0, 2.0, 5.0, 1.0, 2.0, 2.0, 1.0],
+            dtype,
+        )?;
+        let inputs = BTreeMap::from([("matrix".into(), point)]);
+        for output in [native, expanded] {
+            let actual = ir.evaluate(output, &inputs)?;
+            assert_eq!(&actual.data()[..4], &[2.0, 0.0, 1.0, 2.0]);
+            let failed = &actual.data()[4..];
+            assert!(failed[0].is_nan() && failed[2].is_nan() && failed[3].is_nan());
+            assert_eq!(failed[1].to_bits(), 0.0f64.to_bits());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn compact_cholesky_failed_pivot_derivatives_are_nan_like_jax() -> Result<(), String> {
+    // JAX's JVP of a failed factor along `[[1, 0], [0, 0]]` is
+    // `[[nan, 0], [nan, nan]]`; its VJP is NaN on the lower triangle too.
+    // The positive-definite matrix of the batch keeps finite derivatives.
+    let mut ir = TensorIr::new();
+    let input = ir.input("matrix", vec![2, 2, 2])?;
+    let native = ir.cholesky(input)?;
+    let expanded = ir.expanded_cholesky(input)?;
+    let point = DynamicTensor::new(vec![2, 2, 2], vec![4.0, 2.0, 2.0, 5.0, 1.0, 2.0, 2.0, 1.0])?;
+    let inputs = BTreeMap::from([("matrix".into(), point)]);
+    let direction =
+        DynamicTensor::new(vec![2, 2, 2], vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])?;
+    let directions = BTreeMap::from([("matrix".into(), direction)]);
+    let cotangent = DynamicTensor::filled(vec![2, 2, 2], 0.23)?;
+    for output in [native, expanded] {
+        let tangent = ir.jvp(output, &inputs, &directions)?.1;
+        let gradient = ir.value_and_vjp(output, &inputs, cotangent.clone())?.1["matrix"].clone();
+        for values in [tangent.data(), gradient.data()] {
+            assert!(
+                values[..4].iter().all(|value| value.is_finite()),
+                "{values:?}"
+            );
+            let failed = &values[4..];
+            assert!(failed[0].is_nan() && failed[2].is_nan() && failed[3].is_nan());
+            assert_eq!(failed[1].to_bits(), 0.0f64.to_bits(), "{values:?}");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(feature = "mlx", target_os = "macos"))]
 #[test]
 fn compact_cholesky_mlx_keeps_resident_reference_results() -> Result<(), String> {

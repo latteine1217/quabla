@@ -1,4 +1,68 @@
-use super::{sqrt_derivative_value, DynamicTensor, TensorDType};
+use super::{
+    sqrt_derivative_value, DynamicTensor, TensorComparison, TensorDType, TensorIr, TensorNodeId,
+};
+
+/// The failure rule of LAPACK `potrf` as JAX lowers it: a pivot that is not
+/// positive (or is NaN) fails the whole factorization, and the lower triangle
+/// of the factor becomes NaN rather than a partly finite factor. JAX's
+/// derivatives of a failed factor are NaN there too, so every Cholesky output
+/// (`values`, `n x n` row-major: the factor or one of its derivatives) gets
+/// the same lower-triangle NaN; the strict upper triangle keeps its value.
+/// `diagonal(i)` is the `i`-th diagonal entry of the factor.
+pub(super) fn fail_to_nan(values: &mut [f64], n: usize, diagonal: impl Fn(usize) -> f64) {
+    if !(0..n).all(|index| diagonal(index) > 0.0) {
+        for row in 0..n {
+            values[row * n..=row * n + row].fill(f64::NAN);
+        }
+    }
+}
+
+/// A computed factor under [`fail_to_nan`].
+pub(super) fn factor_or_nan(mut values: Vec<f64>, n: usize) -> Vec<f64> {
+    let diagonal = (0..n)
+        .map(|index| values[index * n + index])
+        .collect::<Vec<_>>();
+    fail_to_nan(&mut values, n, |index| diagonal[index]);
+    values
+}
+
+impl TensorIr {
+    /// [`fail_to_nan`] on the scalar entries of an expanded factorization:
+    /// each lower entry `l` becomes `where(ok, l, l + l * c)` with the
+    /// constant `c = where(ok, 0, NaN)`. The value, tangent and cotangent of
+    /// a matrix that factors stay those of `l` (its untaken branch receives a
+    /// zero cotangent times `c = 0`), while a failed matrix gets NaN for all
+    /// three, as JAX.
+    pub(super) fn fail_expanded_cholesky_to_nan(
+        &mut self,
+        mut rows: Vec<Vec<TensorNodeId>>,
+    ) -> Result<Vec<Vec<TensorNodeId>>, String> {
+        let zero = self.scalar_constant(0.0);
+        let mut positive = None;
+        for (index, row) in rows.iter().enumerate() {
+            let pivot = self.compare(row[index], zero, TensorComparison::Greater)?;
+            positive = Some(match positive {
+                Some(previous) => self.logical_and(previous, pivot)?,
+                None => pivot,
+            });
+        }
+        let Some(positive) = positive else {
+            return Ok(rows);
+        };
+        // NaN as `0 / 0`: the MLX backend rejects non-finite constants.
+        let nan = self.div(zero, zero)?;
+        let coefficient = self.where_select(positive, zero, nan)?;
+        let coefficient = self.stop_gradient(coefficient)?;
+        for (row, entries) in rows.iter_mut().enumerate() {
+            for entry in &mut entries[..=row] {
+                let scaled = self.mul(*entry, coefficient)?;
+                let failed = self.add(*entry, scaled)?;
+                *entry = self.where_select(positive, *entry, failed)?;
+            }
+        }
+        Ok(rows)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CholeskyAdKind {
@@ -238,7 +302,7 @@ fn evaluate_with_rules(
     if symbolic && values.iter().any(|jet| !jet.value.is_finite()) {
         return reference(kind, inputs);
     }
-    let result = match kind {
+    let mut result: Vec<f64> = match kind {
         CholeskyAdKind::Jvp => values.iter().map(|jet| jet.first).collect(),
         CholeskyAdKind::Mixed => values.iter().map(|jet| jet.mixed).collect(),
         CholeskyAdKind::Vjp | CholeskyAdKind::VjpJvp => {
@@ -266,5 +330,6 @@ fn evaluate_with_rules(
                 .collect()
         }
     };
+    fail_to_nan(&mut result, n, |index| values[index * n + index].value);
     DynamicTensor::with_dtype(input.shape().to_vec(), result, t)
 }

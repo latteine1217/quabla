@@ -2374,7 +2374,7 @@ impl DynamicTensor {
                     });
                 }
             }
-            output.extend(values);
+            output.extend(cholesky::factor_or_nan(values, n));
         }
         Self::with_dtype(self.shape.clone(), output, self.dtype)
     }
@@ -5458,8 +5458,8 @@ impl TensorIr {
     ///
     /// with `F` from [`Self::svd_gap_reciprocals`]. The singular vector
     /// tangents are exact for distinct nonzero singular values; a repeated
-    /// value gets the masked `F` (finite but not a derivative) and a zero
-    /// value makes the `S^-1` term infinite or NaN, as in JAX.
+    /// value gets the masked `F` and a zero value JAX's masked `S^-1`
+    /// ([`Self::divide_by_singular_values`]): finite, but not a derivative.
     fn svd_jvp(
         &mut self,
         matrix: TensorNodeId,
@@ -5498,7 +5498,7 @@ impl TensorIr {
             let inside = self.matmul(u_transposed, applied)?;
             let inside = self.matmul(u, inside)?;
             let outside = self.sub(applied, inside)?;
-            let outside = self.div(outside, row)?;
+            let outside = self.divide_by_singular_values(outside, row)?;
             return self.add(du, outside);
         }
         let scaled = self.mul(column, rotated)?;
@@ -5512,7 +5512,7 @@ impl TensorIr {
             let inside = self.matmul(vh, applied)?;
             let inside = self.matmul(v, inside)?;
             let outside = self.sub(applied, inside)?;
-            let outside = self.div(outside, row)?;
+            let outside = self.divide_by_singular_values(outside, row)?;
             dv = self.add(dv, outside)?;
         }
         self.matrix_transpose(dv)
@@ -5560,7 +5560,7 @@ impl TensorIr {
             if m > n {
                 let inside = self.matmul(u, projected)?;
                 let outside = self.sub(cotangent, inside)?;
-                let outside = self.div(outside, row)?;
+                let outside = self.divide_by_singular_values(outside, row)?;
                 core = self.add(core, outside)?;
             }
             return self.matmul(core, vh);
@@ -5578,7 +5578,7 @@ impl TensorIr {
             let inside = self.matmul(v, projected)?;
             let outside = self.sub(v_cotangent, inside)?;
             let outside = self.matrix_transpose(outside)?;
-            let scaled_u = self.div(u, row)?;
+            let scaled_u = self.divide_by_singular_values(u, row)?;
             let outside = self.matmul(scaled_u, outside)?;
             gradient = self.add(gradient, outside)?;
         }
@@ -5671,7 +5671,7 @@ impl TensorIr {
             rows.push(current);
         }
         let mut output_rows = Vec::with_capacity(n);
-        for row in rows {
+        for row in self.fail_expanded_cholesky_to_nan(rows)? {
             let entries = row
                 .into_iter()
                 .map(|entry| self.reshape(entry, vec![1]))
