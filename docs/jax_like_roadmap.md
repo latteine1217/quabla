@@ -1,5 +1,27 @@
 # Rust SciML Runtime Roadmap
 
+## Reference Semantics Decisions (2026-12-27)
+
+The owner decided on 2026-12-27 that where quabla's behaviour is ambiguous
+it follows JAX (with `jax_enable_x64`) and NumPy, and deviates only for a
+clear reason that the other design serves the project better in the long
+term; that reason is recorded here (see "Scope and Status" in
+`CONTRIBUTING.md`). This settles the behaviours that the v1.1.0 plan below
+kept "pending an owner decision" and corrects its `logaddexp` claim: JAX
+gives NaN derivatives there, not 1. The reference behaviour was measured
+on 2026-12-27 with JAX 0.12.2 (x64) and NumPy 2.5.5 against quabla 1.1.1.
+
+| Item | JAX | NumPy | Decision | Reason |
+| --- | --- | --- | --- | --- |
+| 1. `abs` derivative at `0.0` and `-0.0` (was -1) | +1 (-1 at NaN) | No derivative | +1, under `grad`, `jit`, `vmap` and on devices, and -1 at NaN, as JAX's `x >= 0` branch; `abs(-0.0)` stays `+0.0` | JAX defines it, and a subgradient at a kink is a convention with no reason to differ. `sigmoid` and `softplus` keep their exact derivatives at 0. |
+| 2. `logaddexp(inf, inf)` and `(-inf, -inf)` derivatives | NaN, NaN | No derivative | No change (NaN, NaN) | quabla already matches JAX; the v1.1.0 record's "JAX gives 1" is wrong for JAX 0.12.2. |
+| 3. `@` with a 1-D operand (`v @ v`, `v @ M`, `M @ v`; was `ValueError`) | Supported | Supported | `@` and its reflected form behave exactly as `quabla.matmul`, in value, gradient and errors, eager and traced | Both references agree, and `quabla.matmul` already followed them. |
+| 4. Empty slice beside an out-of-range integer, `z[0:0, 10]` on 3x3 (was the empty-slice `ValueError`) | Returns an empty array (JAX does not raise for an out-of-bounds index) | `IndexError` | `IndexError`: every other part of the key is checked before the empty-slice rejection; empty slices themselves stay unsupported | The references disagree. An index known while tracing is checked, as every other out-of-range integer already is, so the error stays immediate (fail fast) instead of a silent empty result. |
+| 5. `pickle`, `copy.copy` and `copy.deepcopy` of a `Tensor` (was `TypeError`) | Supported; a tracer raises | Supported | Supported: host data, shape, dtype and weak type, with the array layout of `quabla.save`, unpickled on the CPU; a `TraceTensor` raises `TracerError` (a `TypeError`) | Both references agree. Every `Tensor` is a host array, so nothing is read from a device; NumPy stays optional. |
+| 6. `cholesky` of a non-positive-definite matrix | NaN lower triangle and zero upper triangle, eager and `jit` | `LinAlgError` (a `ValueError`) | Eager keeps raising `ValueError`; `jit` and devices return JAX's NaN lower triangle (was a partly finite factor such as `[[1, 0], [2, nan]]`), and the derivative of a failed matrix is NaN too | Eager has the values, so it fails fast as NumPy does; a traced program cannot raise on values, and an all-NaN factor cannot be mistaken for a valid one. |
+| 7. MLX `silu` of a float32 subnormal result near -88 | XLA CPU flushes to -0 | Keeps the subnormal | No change (the CPU keeps it, MLX flushes) | Subnormal handling is platform arithmetic, and the references disagree. |
+| 8. `lstsq` with a rank-deficient matrix | Minimum-norm (`[0.2, 0.4]` for `a = [[1, 2], [2, 4], [3, 6]]`, `b = [1, 2, 3]`) | Minimum-norm | Minimum-norm (was `[0.106, 0.447]`) | Both references agree. The rank cutoff uses the input dtype's epsilon (float32's for float32, as JAX; NumPy computes in double) and treats a singular value equal to the cutoff as zero (as NumPy; JAX keeps it). |
+
 ## Performance Gate and Coverage (2026-12-27)
 
 This closes the coverage and performance-gate parts of item 6 of the
@@ -115,7 +137,8 @@ a NaN derivative where JAX gives 1 to each operand. A later probe round
 against JAX x64; MLX against CPU gradients; custom rules under `jit`,
 `vmap`, control flow and MLX; 17000 random basic-indexing values and
 gradients; the `Compiler` facade; infinite reduction rows) found no other
-failures.
+failures. The 2026-12-27 reference semantics decisions at the top of this
+document settle that list.
 Host-returning reduction timing regressions are recorded; resident PINN
 training performance has not been remeasured. Linux aarch64 and the full
 Linux wheel/Python matrix remain unverified.

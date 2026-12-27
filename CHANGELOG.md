@@ -8,6 +8,50 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html). From
 
 ## [Unreleased]
 
+Ambiguous behaviour now follows JAX (x64) and NumPy unless a recorded
+reason says otherwise (CONTRIBUTING.md "Scope and Status"; the decisions
+and their reasons are in the reference semantics section of
+docs/jax_like_roadmap.md).
+
+### Added
+
+- `Tensor` supports `pickle`, `copy.copy`, and `copy.deepcopy`, as JAX and
+  NumPy arrays do: a pickle holds the host data, shape, dtype, and weak type
+  in the array layout of `quabla.save`, needs no NumPy, and unpickles as a
+  CPU tensor. Pickling or copying a `TraceTensor` raises `TracerError`, as
+  JAX raises for a tracer. These used to raise `TypeError` for both.
+
+### Changed
+
+- The derivative of `abs` at `0.0` and `-0.0` is `+1`, as in JAX, under
+  `grad`, `jit`, `vmap`, and on every device; it was `-1`. At NaN it stays
+  `-1`, as in JAX. `abs(-0.0)` is still `+0.0`, and the `sigmoid` and
+  `softplus` derivatives at 0 are unchanged.
+- `@` with a one-dimensional operand (`v @ v`, `v @ M`, `M @ v`) follows
+  NumPy's vector rules exactly as `quabla.matmul` does, in value, gradient,
+  and errors, eagerly and traced; it raised `ValueError`.
+- `cholesky` of a matrix that is not positive definite returns JAX's
+  result under `jit` and on devices, a NaN lower triangle with a zero upper
+  triangle, instead of a partly finite factor such as `[[1, 0], [2, nan]]`,
+  and the derivative of a failed matrix is NaN too; eager `cholesky` still
+  raises `ValueError`, as NumPy raises `LinAlgError`.
+- `lstsq` with a rank-deficient matrix returns the minimum-norm solution,
+  as NumPy and JAX do (`[0.2, 0.4]` for `a = [[1, 2], [2, 4], [3, 6]]`,
+  `b = [1, 2, 3]`, which gave `[0.106, 0.447]`).
+- The `svd` JVP and VJP, and with them `pinv` and `lstsq` on rank-deficient
+  input, treat an exactly zero singular value as JAX does: its `1/s` term
+  is 0 instead of `x/0`. Derivatives of a matrix with an exactly zero
+  singular value are therefore finite where they were NaN; values for
+  nonzero singular values are bit-identical.
+
+### Fixed
+
+- An index with an empty slice and an out-of-range integer, such as
+  `z[0:0, 10]` on a 3x3 tensor, raises `IndexError` as in NumPy; it raised
+  the empty-slice `ValueError`. Every other part of the key is now checked
+  before empty slices are rejected, so `z[0:0, "a"]` raises the `TypeError`
+  of an unsupported key. Empty slices stay unsupported.
+
 ## [1.1.1] - 2026-12-26
 
 A patch release that keeps the public API: eager tensors accept

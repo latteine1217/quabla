@@ -2,10 +2,12 @@
 eager tensors, the extension type stub, and `quabla.save` / `quabla.load`."""
 
 import ast
+import copy
 import io
 import json
 import math
 import pathlib
+import pickle
 import re
 import struct
 import tempfile
@@ -393,6 +395,53 @@ def test_load_reports_zero_extent_arrays_as_format_errors():
             pass
         else:
             raise AssertionError(f"shape {shape} must be rejected")
+
+
+def test_tensors_pickle_and_copy_like_jax_arrays():
+    # A Tensor pickles its host data, shape, dtype, and weak type, as a JAX
+    # array does, and copy.copy / copy.deepcopy go through the same path.
+    weak = qb.array([True, False]) * 2.0
+    cases = [
+        qb.array([1.5, -0.0, math.inf, math.nan], dtype=qb.float32),
+        qb.arange(24.0).reshape(2, 3, 4),
+        qb.array(math.pi),
+        qb.array([[True, False, True]]),
+        weak,
+    ]
+    for tensor in cases:
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+            restored = pickle.loads(pickle.dumps(tensor, protocol=protocol))
+            assert_identical(restored, tensor)
+        for copied in (copy.copy(tensor), copy.deepcopy(tensor)):
+            assert copied is not tensor
+            assert_identical(copied, tensor)
+    # The weak type survives: it adopts a float32 operand's dtype, which a
+    # strong float64 tensor refuses to mix with.
+    restored = pickle.loads(pickle.dumps(weak))
+    other = qb.array([1.0, 1.0], dtype=qb.float32)
+    assert (restored + other).dtype == (weak + other).dtype == qb.float32
+    raises(ValueError, lambda: qb.array([2.0, 0.0]) + other, match="mismatched dtypes")
+    tree = {"w": cases[1], "b": [cases[2]], "step": 3}
+    assert copy.deepcopy(tree)["w"].tolist() == cases[1].tolist()
+
+
+def test_pickling_a_traced_value_raises_tracer_error():
+    x = qb.array([1.0, 2.0])
+    for transform in (qb.jit, qb.grad, qb.vmap):
+        for action in (pickle.dumps, copy.copy, copy.deepcopy):
+
+            def function(t, action=action):
+                action(t)
+                return t.sum()
+
+            raises(qb.TracerError, transform(function), x, match="cannot be pickled")
+    assert issubclass(qb.TracerError, TypeError)
+
+
+def assert_identical(actual, expected):
+    assert type(actual) is qb.Tensor
+    assert actual.shape == expected.shape and actual.dtype == expected.dtype
+    assert memoryview(actual).tobytes() == memoryview(expected).tobytes()
 
 
 if __name__ == "__main__":

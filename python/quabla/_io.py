@@ -129,6 +129,21 @@ def load(file: _File) -> Any:
         raise ValueError("malformed quabla save file header: tree nesting is too deep") from None
 
 
+def _reduce_tensor(tensor, weak):
+    """`Tensor.__reduce__`: pickles the dtype name, shape, and C-ordered
+    little-endian bytes of `tensor`, the array layout of `save`, and its weak
+    type. Pickles name `quabla._io._rebuild_tensor`, so that function keeps
+    its module and signature for existing pickles to load."""
+    return _rebuild_tensor, (tensor.dtype.name, list(tensor.shape), _array_bytes(tensor), weak)
+
+
+def _rebuild_tensor(dtype, shape, data, weak):
+    """Unpickles a `Tensor` written by `_reduce_tensor`, on the CPU."""
+    node = {"dtype": dtype, "shape": shape, "offset": 0, "nbytes": len(data)}
+    tensor = _decode_array(node, memoryview(data))
+    return tensor._with_weak_type(True) if weak else tensor
+
+
 def _reject_constant(name):
     raise ValueError(f"malformed quabla save file header: {name} is not valid JSON")
 

@@ -211,7 +211,8 @@ qb.eye(n, m=None, dtype=None)
     dtype of `x`; for a traced `x` it is a constant of the trace.
   - `quabla.matmul` follows NumPy for rank-1 operands: vector @ vector is a
     scalar, matrix @ vector and vector @ matrix drop the vector's unit axis.
-    The `@` operator keeps requiring rank-2 or higher operands.
+    The `@` operator is `quabla.matmul` for these operands, in value,
+    gradient, and errors.
 - jax.numpy-style functions with NumPy signatures and semantics, composed
   from reshapes, transposes, broadcasts, slices, static-index gathers,
   `concat`, `where`, and `matmul`, so they differentiate and run under
@@ -657,6 +658,12 @@ NamedTuples and classes registered with `quabla.tree.register` or
 importing classes named by the file; save their fields, for example as a
 dict, and rebuild the objects after loading. Other leaves (NumPy arrays,
 `random.Key` values) and traced values raise `TypeError`.
+
+A `Tensor` also supports `pickle`, `copy.copy`, and `copy.deepcopy`, as JAX
+and NumPy arrays do: the pickle holds the host data, shape, dtype, and weak
+type in the array layout below and loads as a CPU tensor. Tensors live in
+host memory, so pickling never reads a device. Pickling or copying a traced
+value raises `TracerError`.
 
 The format needs neither NumPy nor pickle, so `load` never executes code
 from the file; malformed, excessively nested or truncated data raises
@@ -1226,7 +1233,8 @@ the dtype rules below.
   source tensors and views share immutable storage, while every arithmetic
   operation returns a new contiguous allocation.
 - Neural and linear-algebra primitives on eager and traced tensors: `relu`
-  (zero subgradient at zero), `abs`, `sigmoid`, `softplus`, rank-N
+  (zero subgradient at zero), `abs` (derivative `+1` at both signed zeros
+  and `-1` at NaN, as in JAX), `sigmoid`, `softplus`, rank-N
   `tril`/`triu` over the last two axes, and `solve(rhs)` (partial-pivot LU
   per matrix of the leading batch axes, which must match),
   `solve_triangular(rhs, lower=True, transpose=False)`, and `cholesky()`,
@@ -1322,7 +1330,9 @@ the dtype rules below.
   contiguous slice spanning its elements plus a `gather`, and `None` to a
   final reshape, so reverse-mode AD and CUDA/MLX lowering preserve the same
   semantics. Empty slices, advanced (array or boolean-mask) indexing, and a
-  Python `bool` as an index are not supported.
+  Python `bool` as an index are not supported. An empty slice is rejected
+  only after the rest of the key is checked, so an out-of-range integer
+  beside it raises `IndexError`, as in NumPy.
 - `Tensor.split_key(key, count)`, `Tensor.random_normal(shape, key, ...)`,
   `Tensor.random_uniform(shape, key, minval, maxval, dtype)`,
   `Tensor.fold_in_key(key, data)`, and `Tensor.glorot_normal(shape, key)`

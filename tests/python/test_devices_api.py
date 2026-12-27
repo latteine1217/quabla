@@ -795,5 +795,20 @@ def test_maximum_minimum_ties_on_devices_match_cpu():
         assert got == gradients, (device, got)
 
 
+def test_abs_derivative_at_zero_on_devices_matches_jax():
+    # d|x|/dx is +1 at both signed zeros and -1 at NaN, as in JAX, and
+    # |-0| is +0.
+    x = qb.asarray([0.0, -0.0, 2.0, -3.0, math.nan], dtype=qb.float32)
+    expected = [1.0, 1.0, 1.0, -1.0, -1.0]
+    gradient = qb.grad(lambda t: qb.abs(t).sum())
+    for device in devices():
+        assert qb.jit(gradient, device=device)(x).tolist() == expected, device
+        batched = qb.jit(qb.vmap(qb.grad(qb.abs)), device=device)(x)
+        assert batched.tolist() == expected, device
+        values = qb.jit(qb.abs, device=device)(x).tolist()
+        assert values[:4] == [0.0, 0.0, 2.0, 3.0] and math.isnan(values[4]), (device, values)
+        assert [math.copysign(1.0, v) for v in values[:4]] == [1.0] * 4, (device, values)
+
+
 if __name__ == "__main__":
     run(globals())

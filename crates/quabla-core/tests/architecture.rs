@@ -25,7 +25,7 @@ const FILE_LINE_CEILINGS: &[(&str, usize)] = &[
     ("quabla-core/src/tensor_ir.rs", 14315),
     ("quabla-core/src/tensor_ir/cuda.rs", 10174),
     ("quabla-python/src/tensor_trace.rs", 5707),
-    ("quabla-python/src/tensor.rs", 3340),
+    ("quabla-python/src/tensor.rs", 3138),
     ("quabla-core/src/tensor_ir/mlx.rs", 2657),
     ("quabla-core/src/tensor_ir/cuda_host_loop.rs", 2173),
     ("quabla-core/src/tensor_ir/fusion.rs", 2075),
