@@ -343,7 +343,7 @@ dependencies = [
  "mach-sys",
  "mlx-internal-macros",
  "mlx-macros",
- "mlx-sys",
+ "mlx-sys 0.6.0",
  "num-complex",
  "num-traits",
  "num_enum",
@@ -359,6 +359,17 @@ name = "mlx-sys"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1848b6f1686114039e6e0adcf1578911e2e4d7707b9768ad61da074132319e1c"
+dependencies = [
+ "bindgen",
+ "cc",
+ "cmake",
+]
+
+[[package]]
+name = "mlx-sys"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da965f83ce211b80f9b681d9bbd6fa625fe6bb2e659ba7bc55dd95eea8d3b028"
 dependencies = [
  "bindgen",
  "cc",
@@ -549,7 +560,7 @@ dependencies = [
  "libloading 0.9.1",
  "libm",
  "mlx-rs",
- "mlx-sys",
+ "mlx-sys 0.7.0",
  "quabla-macros",
 ]
 
